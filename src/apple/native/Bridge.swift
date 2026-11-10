@@ -448,7 +448,17 @@ public func amState(_ context: UnsafeMutableRawPointer?, _ reply: @escaping AMRe
       state["album"] = ""
       state["durationMs"] = 0
       state["art"] = ""
+      // An upload's entry doesn't resolve to a song, but the song it was
+      // queued from is known: without its length nothing can seek in it.
+      var current: Song? = nil
       if case let .song(song)? = entry.item {
+        current = song
+      } else {
+        current = knownSongs.values.first {
+          $0.title == entry.title && $0.artistName == (entry.subtitle ?? $0.artistName)
+        }
+      }
+      if let song = current {
         state["id"] = song.id.rawValue
         state["title"] = song.title
         state["artist"] = song.artistName

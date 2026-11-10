@@ -234,13 +234,28 @@ fn draw_strip_lines(app: &App, ctx: &egui::Context, painter: &egui::Painter, scr
         }
     };
     let spacing = 24.0;
-    // Untimed lyrics just show their start; timed ones glide to the line sung.
+    // Timed lyrics glide to the line sung; untimed ones start at the top and
+    // scroll under the wheel, a line per line's height.
     let active = if lyrics.synced { lyrics.active_line(now.position_ms) } else { None };
-    let target = active.map_or(-0.6, |line| line as f32);
-    let shown = ctx.animate_value_with_time(egui::Id::new("strip-line"), target, 0.28);
-    if (shown - target).abs() > 0.001 {
-        ctx.request_repaint();
-    }
+    let shown = if lyrics.synced {
+        let target = active.map_or(-0.6, |line| line as f32);
+        let shown = ctx.animate_value_with_time(egui::Id::new("strip-line"), target, 0.28);
+        if (shown - target).abs() > 0.001 {
+            ctx.request_repaint();
+        }
+        shown
+    } else {
+        let id = egui::Id::new(("strip-scroll", &now.uri));
+        let scroll = ctx.input(|input| {
+            let over = input.pointer.hover_pos().is_some_and(|at| screen.contains(at));
+            if over { input.smooth_scroll_delta.y } else { 0.0 }
+        });
+        let last = lyrics.lines.len().saturating_sub(1) as f32;
+        let offset = ctx.data(|data| data.get_temp::<f32>(id)).unwrap_or(-0.6);
+        let offset = (offset - scroll / spacing).clamp(-0.6, last.max(-0.6));
+        ctx.data_mut(|data| data.insert_temp(id, offset));
+        offset
+    };
     let fit = screen.width() - 24.0;
     for (index, line) in lyrics.lines.iter().enumerate() {
         let y = center.y + (index as f32 - shown) * spacing;
