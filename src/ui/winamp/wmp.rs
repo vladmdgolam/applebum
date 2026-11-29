@@ -157,22 +157,74 @@ const STRIP_TEXT: egui::Color32 = egui::Color32::from_rgb(0xc9, 0xd7, 0xbf);
 
 /// The line being sung and its neighbours, in a strip that hangs under the
 /// skin's window and follows it.
+/// Where the strip goes by `player`, inside `screen`: under it, else above,
+/// else to the right or the left, else over its bottom edge. Says whether it
+/// ended up over the player.
+fn strip_place(player: Rect, size: egui::Vec2, screen: Option<Rect>) -> (Pos2, bool) {
+    const GAP: f32 = 6.0;
+    let screen = screen.unwrap_or(Rect::EVERYTHING);
+    let centred = (player.center().x - size.x / 2.0)
+        .clamp(screen.min.x, (screen.max.x - size.x).max(screen.min.x));
+    let low = (player.max.y - size.y).clamp(screen.min.y, (screen.max.y - size.y).max(screen.min.y));
+    let candidates = [
+        pos2(centred, player.max.y + GAP),
+        pos2(centred, player.min.y - GAP - size.y),
+        pos2(player.max.x + GAP, low),
+        pos2(player.min.x - GAP - size.x, low),
+    ];
+    if let Some(place) = candidates
+        .into_iter()
+        .find(|place| screen.contains_rect(Rect::from_min_size(*place, size)))
+    {
+        return (place, false);
+    }
+    let top = (player.max.y - size.y - 8.0)
+        .min(screen.max.y - size.y - 8.0)
+        .max(player.min.y);
+    (pos2(centred, top), true)
+}
+
+/// The usable part of the display the player is on, without the menu bar and
+/// the Dock, in the same points as window positions.
+#[cfg(target_os = "macos")]
+fn screen_around(_ctx: &egui::Context, player: Rect) -> Option<Rect> {
+    use objc2_app_kit::NSScreen;
+    let mtm = objc2::MainThreadMarker::new()?;
+    let screens = NSScreen::screens(mtm);
+    // The screen counts up from the bottom of the first; windows down from its top.
+    let height = screens.iter().next()?.frame().size.height;
+    screens
+        .iter()
+        .map(|screen| {
+            let frame = screen.visibleFrame();
+            Rect::from_min_size(
+                pos2(frame.origin.x as f32, (height - frame.origin.y - frame.size.height) as f32),
+                vec2(frame.size.width as f32, frame.size.height as f32),
+            )
+        })
+        .max_by(|a, b| {
+            let overlap = |rect: &Rect| {
+                let shared = rect.intersect(player);
+                if shared.is_positive() { shared.area() } else { 0.0 }
+            };
+            overlap(a).total_cmp(&overlap(b))
+        })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn screen_around(ctx: &egui::Context, _player: Rect) -> Option<Rect> {
+    let size = ctx.input(|input| input.viewport().monitor_size)?;
+    Some(Rect::from_min_size(Pos2::ZERO, size))
+}
+
 fn lyrics_strip(app: &mut App, ctx: &egui::Context) {
     let Some(player) = ctx.input(|input| input.viewport().outer_rect) else {
         return;
     };
     let width = (player.width() * 0.62).clamp(260.0, 520.0);
     let size = vec2(width, 150.0);
-    // Under the player when there's room; a big player on a small screen has
-    // none, so the strip tucks over the bottom of it instead of going off screen.
-    let below = player.max.y + 6.0;
-    let screen_bottom = ctx.input(|input| input.viewport().monitor_size).map_or(f32::INFINITY, |size| size.y);
-    let top = if below + size.y <= screen_bottom - 4.0 {
-        below
-    } else {
-        (screen_bottom - size.y - 8.0).min(player.max.y - size.y - 8.0).max(player.min.y)
-    };
-    let place = egui::pos2(player.center().x - width / 2.0, top);
+    let screen = screen_around(ctx, player);
+    let (place, over) = strip_place(player, size, screen);
     let builder = ViewportBuilder::default()
         .with_title("Lyrics")
         .with_decorations(false)
@@ -183,11 +235,21 @@ fn lyrics_strip(app: &mut App, ctx: &egui::Context) {
         .with_taskbar(false);
     ctx.show_viewport_immediate(ViewportId::from_hash_of("applebum-lyrics-strip"), builder, |ui, _class| {
         let ctx = ui.ctx().clone();
-        // Keep hanging under the player wherever it goes.
+        // Keep hanging by the player wherever it goes.
         if let Some(now) = ctx.input(|input| input.viewport().outer_rect)
             && (now.min - place).length() > 1.0
         {
             ctx.send_viewport_cmd(ViewportCommand::OuterPosition(place));
+        }
+        // Over the player it must be in front of it, or it can't be seen.
+        let level_id = Id::new("strip-level");
+        if ctx.data(|data| data.get_temp::<bool>(level_id)) != Some(over) {
+            ctx.data_mut(|data| data.insert_temp(level_id, over));
+            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if over {
+                egui::WindowLevel::AlwaysOnTop
+            } else {
+                egui::WindowLevel::Normal
+            }));
         }
         let rect = ui.max_rect();
         let painter = ui.painter();
@@ -1082,6 +1144,46 @@ pub(super) fn effect_shapes(
         }
     };
     (shapes, moving)
+}
+
+#[cfg(test)]
+mod strip_place_tests {
+    use super::*;
+
+    fn screen() -> Option<Rect> {
+        Some(Rect::from_min_size(pos2(0.0, 25.0), vec2(1920.0, 1055.0)))
+    }
+
+    #[test]
+    fn the_strip_hangs_under_a_player_with_room_below() {
+        let player = Rect::from_min_size(pos2(400.0, 100.0), vec2(600.0, 500.0));
+        let (place, over) = strip_place(player, vec2(400.0, 150.0), screen());
+        assert_eq!(place, pos2(500.0, 606.0));
+        assert!(!over);
+    }
+
+    #[test]
+    fn a_tall_player_low_on_the_screen_has_the_strip_above() {
+        let player = Rect::from_min_size(pos2(50.0, 380.0), vec2(1140.0, 591.0));
+        let (place, over) = strip_place(player, vec2(520.0, 150.0), screen());
+        assert_eq!(place.y, 380.0 - 6.0 - 150.0);
+        assert!(!over);
+    }
+
+    #[test]
+    fn a_player_filling_the_height_puts_the_strip_beside_it() {
+        let player = Rect::from_min_size(pos2(100.0, 30.0), vec2(800.0, 1040.0));
+        let (place, over) = strip_place(player, vec2(400.0, 150.0), screen());
+        assert_eq!(place.x, 906.0);
+        assert!(!over);
+    }
+
+    #[test]
+    fn with_no_room_anywhere_it_goes_over_the_player_in_front() {
+        let player = Rect::from_min_size(pos2(0.0, 25.0), vec2(1920.0, 1055.0));
+        let (_, over) = strip_place(player, vec2(520.0, 150.0), screen());
+        assert!(over);
+    }
 }
 
 #[cfg(test)]
