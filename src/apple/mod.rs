@@ -57,6 +57,7 @@ unsafe extern "C" {
     fn am_airplay_volume(session: *mut c_void, percent: f64);
     fn am_airplay_stop(session: *mut c_void);
     fn am_requeue(json: *const c_char, context: *mut c_void, reply: Reply);
+    fn am_remember(json: *const c_char, context: *mut c_void, reply: Reply);
     fn am_enqueue(id: *const c_char, context: *mut c_void, reply: Reply);
     fn am_queue(context: *mut c_void, reply: Reply);
 }
@@ -670,6 +671,8 @@ fn playlist(resource: &Value) -> Playlist {
         name: text(attributes, "name"),
         description: attributes["description"]["standard"].as_str().map(str::to_owned),
         images: images(attributes),
+        // Changes whenever the playlist does, so the cached rows can be trusted.
+        snapshot_id: attributes["lastModifiedDate"].as_str().map(str::to_owned),
         owner: Owner {
             id: Some(DEVICE_ID.to_owned()),
             display_name: Some("You".to_owned()),
@@ -1043,39 +1046,60 @@ fn following_lock() -> std::sync::MutexGuard<'static, Option<Following>> {
     FOLLOWING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// A playlist's songs in order, by catalog ID where they have one, with the
-/// library ID of each for songs the catalog won't return, as uploads may be.
-async fn playlist_songs(
-    playlist: &str,
-) -> ApiResult<(Vec<String>, serde_json::Map<String, Value>)> {
-    let mut ids = Vec::new();
-    let mut library_ids = serde_json::Map::new();
-    let mut offset = 0;
-    loop {
-        let found = or_empty(
-            get(&format!(
-                "/v1/me/library/playlists/{playlist}/tracks?limit=100&offset={offset}"
-            ))
-            .await,
-        )?;
-        let songs = found["data"].as_array().cloned().unwrap_or_default();
-        let more = found["next"].is_string();
-        offset += songs.len() as u32;
-        for song in &songs {
-            let library = text(song, "id");
-            match song["attributes"]["playParams"]["catalogId"].as_str() {
-                Some(catalog) => {
-                    library_ids.insert(catalog.to_owned(), json!(library));
-                    ids.push(catalog.to_owned());
-                }
-                None => ids.push(library),
+type LibraryIds = serde_json::Map<String, Value>;
+
+/// One page of a playlist's songs, added to `ids` in order.
+fn add_songs(found: &Value, songs: &mut PlaylistSongs) {
+    let PlaylistSongs { ids, library_ids, resources } = songs;
+    for song in found["data"].as_array().into_iter().flatten() {
+        resources.push(song.clone());
+        let library = text(song, "id");
+        match song["attributes"]["playParams"]["catalogId"].as_str() {
+            Some(catalog) => {
+                library_ids.insert(catalog.to_owned(), json!(library));
+                ids.push(catalog.to_owned());
             }
-        }
-        // Apple's own limit on a playlist is far above what anyone queues.
-        if !more || offset >= 5000 {
-            return Ok((ids, library_ids));
+            None => ids.push(library),
         }
     }
+}
+
+/// A playlist's songs in order, by catalog ID where they have one, with the
+/// library ID of each for songs the catalog won't return, as uploads may be.
+#[derive(Default)]
+struct PlaylistSongs {
+    ids: Vec<String>,
+    library_ids: LibraryIds,
+    /// The songs as Apple sent them, which MusicKit can play from.
+    resources: Vec<Value>,
+}
+
+async fn playlist_songs(playlist: &str) -> ApiResult<PlaylistSongs> {
+    const PAGE: u32 = 100;
+    // Apple's own limit on a playlist is far above what anyone queues.
+    const MOST: u32 = 5000;
+    let path = |offset: u32| {
+        format!("/v1/me/library/playlists/{playlist}/tracks?limit={PAGE}&offset={offset}")
+    };
+    let first = or_empty(get(&path(0)).await)?;
+    let mut songs = PlaylistSongs::default();
+    add_songs(&first, &mut songs);
+    if !first["next"].is_string() {
+        return Ok(songs);
+    }
+    // The first page says how many there are, so the rest are asked for at once.
+    let total = first["meta"]["total"].as_u64().map_or(MOST, |total| total as u32).min(MOST);
+    let pages = futures_util::future::join_all(
+        (PAGE..total).step_by(PAGE as usize).map(|offset| {
+            let path = path(offset);
+            async move { or_empty(get(&path).await) }
+        }),
+    )
+    .await;
+    for page in pages {
+        add_songs(&page?, &mut songs);
+    }
+    Ok(songs)
 }
 
 /// Keeps the queue in step with changes made to its playlist elsewhere, as in
@@ -1083,37 +1107,101 @@ async fn playlist_songs(
 async fn follow_playlist(client: Client) {
     loop {
         tokio::time::sleep(Duration::from_secs(20)).await;
-        let Some(playlist) = following_lock().as_ref().map(|following| following.playlist.clone())
-        else {
-            continue;
-        };
-        let Ok((ids, library_ids)) = playlist_songs(&playlist).await else {
-            continue;
-        };
-        // Skipped unless this is still the playlist and its order really changed.
-        let changed = following_lock().as_ref().is_some_and(|following| {
-            following.playlist == playlist && following.ids != ids
-        });
-        if !changed || ids.is_empty() {
-            continue;
-        }
-        let request = c_string(&json!({"ids": ids, "libraryIDs": library_ids}).to_string());
-        let (status, body) =
-            call(|context, reply| unsafe { am_requeue(request.as_ptr(), context, reply) }).await;
-        let reply = String::from_utf8_lossy(&body);
-        if status == 200 && reply.contains("\"applied\":true") {
-            if let Some(following) = following_lock().as_mut()
-                && following.playlist == playlist
-            {
-                following.ids = ids;
-            }
-            log::info!("apple: the playlist changed, queue updated ({reply})");
-            emit(&client.events, &client.waker, Event::RemoteChanged);
-        }
+        check_following(&client).await;
     }
 }
 
-async fn load(spec: LoadSpec, warm: bool) -> anyhow::Result<()> {
+async fn check_following(client: &Client) {
+    let Some(playlist) = following_lock().as_ref().map(|following| following.playlist.clone())
+    else {
+        return;
+    };
+    let Ok(songs) = playlist_songs(&playlist).await else {
+        return;
+    };
+    remember_startup(&playlist, &songs);
+    let PlaylistSongs { ids, library_ids, .. } = songs;
+    // Skipped unless this is still the playlist and its order really changed.
+    let changed = following_lock().as_ref().is_some_and(|following| {
+        following.playlist == playlist && following.ids != ids
+    });
+    if !changed || ids.is_empty() {
+        return;
+    }
+    let request = c_string(&json!({"ids": ids, "libraryIDs": library_ids}).to_string());
+    let (status, body) =
+        call(|context, reply| unsafe { am_requeue(request.as_ptr(), context, reply) }).await;
+    let reply = String::from_utf8_lossy(&body);
+    if status == 200 && reply.contains("\"applied\":true") {
+        if let Some(following) = following_lock().as_mut()
+            && following.playlist == playlist
+        {
+            following.ids = ids;
+        }
+        log::info!("apple: the playlist changed, queue updated ({reply})");
+        emit(&client.events, &client.waker, Event::RemoteChanged);
+    }
+}
+
+/// The startup playlist as last seen, so the next launch can queue it without
+/// waiting on Apple. It is checked against Apple right after.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StartupQueue {
+    name: String,
+    playlist: String,
+    ids: Vec<String>,
+    library_ids: LibraryIds,
+    songs: Vec<Value>,
+}
+
+/// Where the startup playlist is kept, and its name.
+static STARTUP: std::sync::OnceLock<(std::path::PathBuf, String)> = std::sync::OnceLock::new();
+/// The startup playlist's ID, once found: only it is kept.
+static STARTUP_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn remembered_startup(path: &std::path::Path, name: &str) -> Option<StartupQueue> {
+    let text = std::fs::read(path).ok()?;
+    let queue: StartupQueue = serde_json::from_slice(&text).ok()?;
+    (queue.name == name && !queue.ids.is_empty()).then_some(queue)
+}
+
+/// Kept only for the startup playlist, and only when it changed.
+fn remember_startup(playlist: &str, songs: &PlaylistSongs) {
+    let PlaylistSongs { ids, library_ids, resources } = songs;
+    let Some((path, name)) = STARTUP.get() else {
+        return;
+    };
+    if STARTUP_ID.get().map(String::as_str) != Some(playlist) {
+        return;
+    }
+    if let Some(known) = remembered_startup(path, name)
+        && known.playlist == playlist
+        && &known.ids == ids
+    {
+        return;
+    }
+    let queue = StartupQueue {
+        name: name.clone(),
+        playlist: playlist.to_owned(),
+        ids: ids.clone(),
+        library_ids: library_ids.clone(),
+        songs: resources.clone(),
+    };
+    let written = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(path, serde_json::to_vec(&queue).unwrap_or_default()));
+    if let Err(error) = written {
+        log::warn!("apple: couldn't keep the startup playlist: {error}");
+    }
+}
+
+/// `known` is a playlist's songs already in hand, from the last launch.
+async fn load(
+    spec: LoadSpec,
+    warm: bool,
+    known: Option<(Vec<String>, LibraryIds)>,
+) -> anyhow::Result<()> {
     // A warm-up isn't a choice, and yields to any that is made.
     let turn = if warm { 0 } else { LOAD_TURN.fetch_add(1, Ordering::SeqCst) + 1 };
     let began = Instant::now();
@@ -1150,9 +1238,16 @@ async fn load(spec: LoadSpec, warm: bool) -> anyhow::Result<()> {
             .and_then(|context| context.strip_prefix("spotify:playlist:"))
     {
         // Every song, so the queue is the whole playlist from the chosen one on.
-        (ids, library_ids) = playlist_songs(playlist)
-            .await
-            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        (ids, library_ids) = match known {
+            Some(known) => known,
+            None => {
+                let songs = playlist_songs(playlist)
+                    .await
+                    .map_err(|error| anyhow::anyhow!("{error}"))?;
+                remember_startup(playlist, &songs);
+                (songs.ids, songs.library_ids)
+            }
+        };
         next_following = Some(Following {
             playlist: playlist.to_owned(),
             ids: ids.clone(),
@@ -1215,10 +1310,28 @@ async fn playlist_named(name: &str) -> Option<String> {
 async fn warm_up(client: Client, startup_playlist: Option<String>) {
     use std::sync::atomic::Ordering;
     let began = Instant::now();
-    let wanted = match &startup_playlist {
-        Some(name) => playlist_named(name).await,
-        None => None,
+    // The songs from the last launch queue at once; Apple is asked after.
+    let remembered = match (&startup_playlist, STARTUP.get()) {
+        (Some(name), Some((path, _))) => remembered_startup(path, name),
+        _ => None,
     };
+    let (wanted, known) = match (remembered, &startup_playlist) {
+        (Some(queue), _) => {
+            // MusicKit plays from what Apple sent last time, with no new request.
+            let songs = c_string(&json!({"data": queue.songs}).to_string());
+            call(|context, reply| unsafe { am_remember(songs.as_ptr(), context, reply) }).await;
+            (
+                Some(format!("spotify:playlist:{}", queue.playlist)),
+                Some((queue.ids, queue.library_ids)),
+            )
+        }
+        (None, Some(name)) => (playlist_named(name).await, None),
+        (None, None) => (None, None),
+    };
+    let from_disk = known.is_some();
+    if let Some(id) = wanted.as_deref().and_then(|uri| uri.strip_prefix("spotify:playlist:")) {
+        let _ = STARTUP_ID.set(id.to_owned());
+    }
     let spec = if let Some(playlist) = wanted {
         LoadSpec {
             context_uri: Some(playlist),
@@ -1243,13 +1356,21 @@ async fn warm_up(client: Client, startup_playlist: Option<String>) {
     if chosen.load(Ordering::SeqCst) {
         return;
     }
-    match load(spec, true).await {
+    match load(spec, true, known).await {
         Ok(()) => {
-            log::info!("apple: warmed up in {} ms", began.elapsed().as_millis());
+            log::info!(
+                "apple: warmed up in {} ms{}",
+                began.elapsed().as_millis(),
+                if from_disk { " from the last launch" } else { "" }
+            );
             // Let the panel fetch the rows that just appeared.
             emit(&client.events, &client.waker, Event::RemoteChanged);
         }
         Err(error) => log::warn!("apple: warm-up failed: {error}"),
+    }
+    // Catch up with changes made since the last launch.
+    if from_disk {
+        check_following(&client).await;
     }
 }
 
@@ -1301,7 +1422,13 @@ impl Client {
         eq: crate::eq::SharedEq,
         initial_volume: u16,
         startup_playlist: Option<String>,
+        playlist_cache_dir: std::path::PathBuf,
     ) -> Self {
+        if let Some(name) = &startup_playlist {
+            // Under the account's own folder, which goes when it signs out.
+            let path = playlist_cache_dir.join(DEVICE_ID).join("startup-queue.json");
+            let _ = STARTUP.set((path, name.clone()));
+        }
         MAC_VOLUME.store(crate::app::volume_to_percent(initial_volume), Ordering::Relaxed);
         let _ = EVENTS.set((events.clone(), waker.clone()));
         STARTED.store(true, Ordering::Release);
@@ -1399,7 +1526,7 @@ impl Client {
                 self.chosen.store(true, std::sync::atomic::Ordering::SeqCst);
                 let client = self.clone();
                 tokio::spawn(async move {
-                    let result = load(spec, false).await;
+                    let result = load(spec, false, None).await;
                     {
                         let mut asked = client
                             .asked_at

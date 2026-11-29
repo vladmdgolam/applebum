@@ -3038,6 +3038,7 @@ impl Worker {
                 self.engine_config.eq.clone(),
                 self.engine_config.initial_volume,
                 self.engine_config.startup_playlist.clone(),
+                self.dirs.playlist_cache_dir(),
             ));
             return;
         }

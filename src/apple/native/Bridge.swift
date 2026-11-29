@@ -118,6 +118,18 @@ public func amAuthorize(_ context: UnsafeMutableRawPointer?, _ reply: @escaping 
   }
 }
 
+/// Remembers the songs in a response kept from an earlier launch, so they
+/// play without asking Apple for them again. Replies 200 once they're known.
+@_cdecl("am_remember")
+public func amRemember(_ json: UnsafePointer<CChar>, _ context: UnsafeMutableRawPointer?, _ reply: @escaping AMReply) {
+  let pending = Pending(context: context, reply: reply)
+  let data = Data(String(cString: json).utf8)
+  Task {
+    await harvestSongs(from: data)
+    pending.send(200, "")
+  }
+}
+
 /// GET against api.music.apple.com. `{storefront}` in the path is the user's country.
 @_cdecl("am_request")
 public func amRequest(_ path: UnsafePointer<CChar>, _ context: UnsafeMutableRawPointer?, _ reply: @escaping AMReply) {
