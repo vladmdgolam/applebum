@@ -782,6 +782,14 @@ fn options_menu(app: &mut App, ui: &mut Ui, unit: f32) {
         }
     });
     if app.winamp.skin.wmp.is_some() {
+        let mut equalizer = app.settings.skin_lyrics_eq;
+        if ui
+            .checkbox(&mut equalizer, "Lyrics in the equalizer drawer")
+            .on_hover_text("Open the skin's equalizer to see them")
+            .clicked()
+        {
+            app.actions.push(Action::ToggleSkinLyricsEq);
+        }
         let mut drawer = app.settings.skin_lyrics_drawer;
         if ui
             .checkbox(&mut drawer, "Lyrics in the playlist drawer")

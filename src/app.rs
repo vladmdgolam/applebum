@@ -5172,6 +5172,7 @@ impl App {
                 crate::settings::VisMode::Off => 2,
             },
             lyrics_in_playlist: self.settings.skin_lyrics_drawer,
+            lyrics_in_equalizer: self.settings.skin_lyrics_eq,
         }
     }
 
@@ -7328,7 +7329,7 @@ impl App {
     /// Whether a Windows Media Player skin shows lyrics, in the strip under
     /// it or in its playlist drawer.
     pub fn skin_lyrics_shown(&self) -> bool {
-        (self.settings.skin_lyrics || self.settings.skin_lyrics_drawer)
+        (self.settings.skin_lyrics || self.settings.skin_lyrics_drawer || self.settings.skin_lyrics_eq)
             && self.settings.winamp_window
             && self.winamp.skin.wmp.is_some()
     }
@@ -13959,6 +13960,13 @@ impl App {
             }
             Action::InstallSkin(path) => {
                 self.winamp.install(path, &self.dirs.skins_dir(), ctx);
+            }
+            Action::ToggleSkinLyricsEq => {
+                self.settings.skin_lyrics_eq = !self.settings.skin_lyrics_eq;
+                self.settings_dirty = true;
+                if self.settings.skin_lyrics_eq {
+                    self.request_lyrics();
+                }
             }
             Action::ToggleSkinLyricsDrawer => {
                 self.settings.skin_lyrics_drawer = !self.settings.skin_lyrics_drawer;

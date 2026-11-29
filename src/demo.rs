@@ -1746,9 +1746,11 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 }
             }
             // Lyrics in a Windows Media Player skin: give them after the skin.
-            "skin-lyrics-drawer" | "skin-lyrics-strip" => {
+            "skin-lyrics-drawer" | "skin-lyrics-eq" | "skin-lyrics-strip" => {
                 if surface == "skin-lyrics-drawer" {
                     app.settings.skin_lyrics_drawer = true;
+                } else if surface == "skin-lyrics-eq" {
+                    app.settings.skin_lyrics_eq = true;
                 } else {
                     app.settings.skin_lyrics = true;
                 }

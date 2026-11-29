@@ -420,12 +420,12 @@ fn lyrics_area_id(ctx: &egui::Context) -> Id {
     Id::new(("wmp-lyrics-area", ctx.viewport_id()))
 }
 
-fn take_lyrics_area(ctx: &egui::Context) -> Option<Rect> {
+fn take_lyrics_areas(ctx: &egui::Context) -> Vec<Rect> {
     let id = lyrics_area_id(ctx);
     ctx.data_mut(|data| {
-        let area = data.get_temp::<Rect>(id);
-        data.remove::<Rect>(id);
-        area
+        let areas = data.get_temp::<Vec<Rect>>(id).unwrap_or_default();
+        data.remove::<Vec<Rect>>(id);
+        areas
     })
 }
 
@@ -443,14 +443,15 @@ fn draw_drawer_lyrics(
 ) {
     let ctx = ui.ctx().clone();
     let id = lyrics_area_id(&ctx);
-    ctx.data_mut(|data| data.insert_temp(id, rect));
+    ctx.data_mut(|data| data.get_temp_mut_or_default::<Vec<Rect>>(id).push(rect));
     let rgb = |[r, g, b]: crate::skin::config::Rgb| Color32::from_rgb(r, g, b);
     let style = LyricStyle {
         // A list's rows are small; words to read along to want more.
         size: (size_px * 1.35).max(12.0) * unit,
         text: foreground.map_or(Color32::WHITE, rgb),
         sung: highlight.map_or(STRIP_SUNG, rgb),
-        id: Id::new(("drawer-lyrics", ctx.viewport_id())),
+        // Each drawer keeps its own scroll.
+        id: Id::new(("drawer-lyrics", ctx.viewport_id(), rect.min.x as i32)),
     };
     for box2 in clip {
         let area = world(*box2, origin, unit).intersect(ui.clip_rect());
@@ -704,8 +705,9 @@ fn read_input(app: &mut App, ctx: &egui::Context, key: u32, origin: Pos2, unit: 
     let ours = take_pane_button(ctx);
     // The lyrics in a playlist's place take its presses and wheel, which
     // would otherwise pick and play the songs under them.
-    let lyrics = take_lyrics_area(ctx);
-    let on_lyrics = |at: Option<Pos2>| lyrics.zip(at).is_some_and(|(area, at)| area.contains(at));
+    let lyrics = take_lyrics_areas(ctx);
+    let on_lyrics =
+        |at: Option<Pos2>| at.is_some_and(|at| lyrics.iter().any(|area| area.contains(at)));
     let pointer = ctx.input(|input| input.pointer.latest_pos());
     let modifiers = ctx.input(|input| input.modifiers);
     let modifiers = Modifiers {

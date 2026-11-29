@@ -56,6 +56,8 @@ pub struct Deck {
     pub effect: usize,
     /// The playlist shows the lyrics instead of the songs.
     pub lyrics_in_playlist: bool,
+    /// The equalizer's drawer shows the lyrics instead of its controls.
+    pub lyrics_in_equalizer: bool,
 }
 
 impl Default for Deck {
@@ -80,6 +82,7 @@ impl Default for Deck {
             eq_preset: None,
             effect: 0,
             lyrics_in_playlist: false,
+            lyrics_in_equalizer: false,
         }
     }
 }

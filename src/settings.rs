@@ -405,6 +405,8 @@ pub struct Settings {
     pub skin_lyrics: bool,
     /// A Windows Media Player skin's playlist drawer shows the lyrics instead.
     pub skin_lyrics_drawer: bool,
+    /// A Windows Media Player skin's equalizer drawer shows the lyrics instead.
+    pub skin_lyrics_eq: bool,
     /// A Windows Media Player skin's screen shows MilkDrop instead of its
     /// bars or wave, once there are presets.
     pub skin_milkdrop: bool,
@@ -565,6 +567,7 @@ impl Default for Settings {
             startup_playlist: None,
             skin_lyrics: false,
             skin_lyrics_drawer: false,
+            skin_lyrics_eq: false,
             skin_milkdrop: false,
             winamp_on_top: false,
             vis: VisMode::default(),

@@ -313,6 +313,10 @@ impl Painter<'_> {
     }
 
     fn container(&mut self, id: ElementId, x: f64, y: f64, area: Box2, alpha: f64, clip: &Clip) {
+        if self.deck.lyrics_in_equalizer && self.holds_equalizer(id) {
+            self.lyrics_in(area, clip);
+            return;
+        }
         let order = self.view.in_order(id);
         let element = &self.view.elements[id];
         let root = id == self.view.root;
@@ -1095,6 +1099,37 @@ impl Painter<'_> {
     }
 
     /// A playlist or list box: its background, then a row of text each.
+    /// Whether this is the sub-view an equalizer's controls live in: the one
+    /// right around its `equalizerSettings`.
+    fn holds_equalizer(&self, id: ElementId) -> bool {
+        let element = &self.view.elements[id];
+        id != self.view.root
+            && element.kind == Kind::SubView
+            && element.width > 0.0
+            && element
+                .children
+                .iter()
+                .any(|child| self.view.elements[*child].kind == Kind::Equalizer)
+    }
+
+    /// The lyrics over a whole sub-view, in the colours of the skin's
+    /// playlist where it has one, so both drawers read alike.
+    fn lyrics_in(&mut self, area: Box2, clip: &Clip) {
+        let playlist = (0..self.view.elements.len())
+            .find(|id| self.view.elements[*id].kind == Kind::Playlist);
+        match playlist {
+            Some(playlist) => self.lyrics(playlist, area, clip),
+            None => self.out.push(Paint::Lyrics {
+                area,
+                size_px: 8.0 * PIXELS_PER_POINT,
+                foreground: [255, 255, 255],
+                background: Some([0, 0, 0]),
+                highlight: [0, 255, 0],
+                clip: clip_to(clip, area),
+            }),
+        }
+    }
+
     /// The playlist's place, colours and type, for the lyrics to take.
     fn lyrics(&mut self, id: ElementId, area: Box2, clip: &Clip) {
         let element = &self.view.elements[id];

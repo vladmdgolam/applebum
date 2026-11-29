@@ -1457,6 +1457,8 @@ pub enum Action {
     ToggleSkinLyrics,
     /// Lyrics instead of the playlist in a skin's playlist drawer.
     ToggleSkinLyricsDrawer,
+    /// Lyrics instead of the equalizer in a skin's equalizer drawer.
+    ToggleSkinLyricsEq,
     /// What a skin's screen shows: the visualiser's bars or wave, MilkDrop,
     /// or nothing.
     SetSkinScreen(crate::settings::VisMode, bool),
