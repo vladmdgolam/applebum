@@ -403,6 +403,11 @@ pub struct Settings {
     pub startup_playlist: Option<String>,
     /// A strip of synced lyrics under a Windows Media Player skin.
     pub skin_lyrics: bool,
+    /// A Windows Media Player skin's playlist drawer shows the lyrics instead.
+    pub skin_lyrics_drawer: bool,
+    /// A Windows Media Player skin's screen shows MilkDrop instead of its
+    /// bars or wave, once there are presets.
+    pub skin_milkdrop: bool,
     /// The Winamp window stays above other windows.
     pub winamp_on_top: bool,
     /// The mini player's visualiser: bars, scope, or off.
@@ -559,6 +564,8 @@ impl Default for Settings {
             skin_zoom: 1.0,
             startup_playlist: None,
             skin_lyrics: false,
+            skin_lyrics_drawer: false,
+            skin_milkdrop: false,
             winamp_on_top: false,
             vis: VisMode::default(),
             playlist_open: false,

@@ -5171,6 +5171,7 @@ impl App {
                 crate::settings::VisMode::Scope => 1,
                 crate::settings::VisMode::Off => 2,
             },
+            lyrics_in_playlist: self.settings.skin_lyrics_drawer,
         }
     }
 
@@ -5346,20 +5347,9 @@ impl App {
                     self.actions.push(Action::SetEqBand(band, 0.0));
                 }
             }
-            Command::Effect(by) => {
-                // With MilkDrop showing, a skin's Next moves through presets.
-                #[cfg(feature = "milkdrop")]
-                if self
-                    .milkdrop_pane
-                    .as_ref()
-                    .is_some_and(|stream| stream.step(by))
-                {
-                    return;
-                }
-                #[cfg(not(feature = "milkdrop"))]
-                let _ = by;
-                self.actions.push(Action::CycleVisualiser);
-            }
+            // A skin's Next and Previous go through what its screen shows;
+            // MilkDrop's own presets move on by themselves, or with N and P.
+            Command::Effect(by) => self.actions.push(Action::CycleSkinScreen(by)),
             Command::BackToMain => {
                 if self.settings.winamp_window {
                     self.actions.push(Action::ToggleWinampWindow);
@@ -7335,8 +7325,38 @@ impl App {
     }
 
     /// The lyrics strip is on and has a skin window to sit under.
+    /// Whether a Windows Media Player skin shows lyrics, in the strip under
+    /// it or in its playlist drawer.
     pub fn skin_lyrics_shown(&self) -> bool {
-        self.settings.skin_lyrics && self.settings.winamp_window && self.winamp.skin.wmp.is_some()
+        (self.settings.skin_lyrics || self.settings.skin_lyrics_drawer)
+            && self.settings.winamp_window
+            && self.winamp.skin.wmp.is_some()
+    }
+
+    /// What a skin's screen moves to from what it shows now, `by` steps along
+    /// bars, wave, MilkDrop, nothing.
+    fn next_skin_screen(&self, by: i32) -> (crate::settings::VisMode, bool) {
+        use crate::settings::VisMode;
+        let mut stops = vec![(VisMode::Bars, false), (VisMode::Scope, false)];
+        if cfg!(feature = "milkdrop") {
+            stops.push((VisMode::Bars, true));
+        }
+        stops.push((VisMode::Off, false));
+        let now = match (self.settings.vis, self.settings.skin_milkdrop) {
+            (VisMode::Off, _) => stops.len() - 1,
+            (_, true) if cfg!(feature = "milkdrop") => 2,
+            (VisMode::Scope, _) => 1,
+            _ => 0,
+        };
+        let next = (now as i32 + by.signum()).rem_euclid(stops.len() as i32) as usize;
+        let (vis, milkdrop) = stops[next];
+        // MilkDrop keeps the visualiser it had, to show until its first frame.
+        let vis = if milkdrop && self.settings.vis != VisMode::Off {
+            self.settings.vis
+        } else {
+            vis
+        };
+        (vis, milkdrop)
     }
 
     /// The output in this row of the Output menu.
@@ -13939,6 +13959,29 @@ impl App {
             }
             Action::InstallSkin(path) => {
                 self.winamp.install(path, &self.dirs.skins_dir(), ctx);
+            }
+            Action::ToggleSkinLyricsDrawer => {
+                self.settings.skin_lyrics_drawer = !self.settings.skin_lyrics_drawer;
+                self.settings_dirty = true;
+                if self.settings.skin_lyrics_drawer {
+                    self.request_lyrics();
+                }
+            }
+            Action::CycleSkinScreen(by) => {
+                let (vis, milkdrop) = self.next_skin_screen(by);
+                self.actions.push(Action::SetSkinScreen(vis, milkdrop));
+            }
+            Action::SetSkinScreen(vis, milkdrop) => {
+                if self.settings.vis != vis {
+                    self.settings.vis = vis;
+                    self.winamp.analyser.reset();
+                }
+                self.settings.skin_milkdrop = milkdrop;
+                self.settings_dirty = true;
+                #[cfg(feature = "milkdrop")]
+                if milkdrop {
+                    self.fetch_presets_if_none(ctx);
+                }
             }
             Action::ToggleSkinLyrics => {
                 self.settings.skin_lyrics = !self.settings.skin_lyrics;
@@ -26843,16 +26886,42 @@ mod tests {
         assert!(!app.milkdrop_framed(), "and closed is closed");
     }
 
-    /// A skin's next-visualisation button goes through the bars and the wave
-    /// while no MilkDrop picture is on show.
+    /// A skin's next-visualisation button goes through what its screen
+    /// shows, MilkDrop being one of the stops rather than taking it over.
     #[test]
-    fn a_skins_effect_command_cycles_the_bars_without_a_picture() {
+    fn a_skins_effect_command_cycles_the_screen() {
         let mut app = test_app("wmp-effect");
         app.wmp_command(
             crate::skin::wmp::deck::Command::Effect(1),
             &crate::skin::wmp::deck::Deck::default(),
         );
-        assert!(matches!(app.actions.as_slice(), [Action::CycleVisualiser]));
+        assert!(matches!(app.actions.as_slice(), [Action::CycleSkinScreen(1)]));
+    }
+
+    /// Bars, wave, MilkDrop, nothing, and round again; back the other way.
+    #[test]
+    fn a_skins_screen_goes_round_bars_wave_milkdrop_nothing() {
+        use crate::settings::VisMode;
+        let mut app = test_app("wmp-screen");
+        app.settings.vis = VisMode::Bars;
+        app.settings.skin_milkdrop = false;
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            let (vis, milkdrop) = app.next_skin_screen(1);
+            app.settings.vis = vis;
+            app.settings.skin_milkdrop = milkdrop;
+            seen.push((vis, milkdrop));
+        }
+        let mut expected = vec![(VisMode::Scope, false)];
+        if cfg!(feature = "milkdrop") {
+            // MilkDrop keeps the wave to show until its first frame.
+            expected.push((VisMode::Scope, true));
+        }
+        expected.extend([(VisMode::Off, false), (VisMode::Bars, false)]);
+        assert_eq!(seen[..expected.len()], expected[..]);
+        app.settings.vis = VisMode::Bars;
+        app.settings.skin_milkdrop = false;
+        assert_eq!(app.next_skin_screen(-1), (VisMode::Off, false));
     }
 
     /// MilkDrop playback keys produce the same actions as the main window.

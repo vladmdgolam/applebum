@@ -141,7 +141,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         );
     }
     app.winamp.runtime = Some(runtime);
-    if app.skin_lyrics_shown() {
+    if app.settings.skin_lyrics && app.skin_lyrics_shown() {
         lyrics_strip(app, &ctx);
     }
 }
@@ -162,7 +162,7 @@ fn lyrics_strip(app: &mut App, ctx: &egui::Context) {
         return;
     };
     let width = (player.width() * 0.62).clamp(260.0, 520.0);
-    let size = vec2(width, 112.0);
+    let size = vec2(width, 150.0);
     // Under the player when there's room; a big player on a small screen has
     // none, so the strip tucks over the bottom of it instead of going off screen.
     let below = player.max.y + 6.0;
@@ -206,9 +206,44 @@ fn lyrics_strip(app: &mut App, ctx: &egui::Context) {
 }
 
 fn draw_strip_lines(app: &App, ctx: &egui::Context, painter: &egui::Painter, screen: Rect) {
-    let center = screen.center();
+    let style = LyricStyle {
+        size: 14.0,
+        text: STRIP_TEXT,
+        sung: STRIP_SUNG,
+        id: Id::new("strip-lyrics"),
+    };
+    draw_lyric_lines(app, ctx, painter, screen, &style, true);
+}
+
+/// How lyrics look in one place: under the player, or in a skin's drawer.
+struct LyricStyle {
+    /// The type size, in points.
+    size: f32,
+    text: Color32,
+    sung: Color32,
+    /// Keeps where each place has scrolled to apart.
+    id: Id,
+}
+
+/// The lyrics in `screen`: timed lines glide so the one being sung sits in
+/// the middle, untimed ones start at the top and follow the wheel while the
+/// pointer is over them. Long lines wrap; lines fade toward the edges.
+fn draw_lyric_lines(
+    app: &App,
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    screen: Rect,
+    style: &LyricStyle,
+    wheel: bool,
+) {
     let say = |text: &str| {
-        painter.text(center, egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(13.0), STRIP_TEXT);
+        painter.text(
+            screen.center(),
+            Align2::CENTER_CENTER,
+            text,
+            fastframe_fonts::Weight::Regular.font_id(style.size * 0.9),
+            style.text.gamma_multiply(0.75),
+        );
     };
     let Some(now) = app.now_playing() else {
         say("\u{266a}");
@@ -233,58 +268,135 @@ fn draw_strip_lines(app: &App, ctx: &egui::Context, painter: &egui::Painter, scr
             return;
         }
     };
-    let spacing = 24.0;
-    // Timed lyrics glide to the line sung; untimed ones start at the top and
-    // scroll under the wheel, a line per line's height.
+    let pad = (style.size * 0.6).round();
+    let width = (screen.width() - pad * 2.0).max(10.0);
+    let gap = (style.size * 0.55).round();
     let active = if lyrics.synced { lyrics.active_line(now.position_ms) } else { None };
-    let shown = if lyrics.synced {
-        let target = active.map_or(-0.6, |line| line as f32);
-        let shown = ctx.animate_value_with_time(egui::Id::new("strip-line"), target, 0.28);
-        if (shown - target).abs() > 0.001 {
+    let layout = |text: &str, sung: bool, color: Color32| {
+        let weight = if sung {
+            fastframe_fonts::Weight::Bold
+        } else {
+            fastframe_fonts::Weight::Regular
+        };
+        let mut job = egui::text::LayoutJob::simple(
+            text.to_owned(),
+            weight.font_id(style.size),
+            color,
+            width,
+        );
+        job.halign = egui::Align::Center;
+        painter.layout_job(job)
+    };
+    // Where each line starts, from the regular weight, so lighting one up
+    // never moves the others.
+    let texts: Vec<&str> = lyrics
+        .lines
+        .iter()
+        .map(|line| if line.text.is_empty() { "\u{266a}" } else { line.text.as_str() })
+        .collect();
+    let mut tops = Vec::with_capacity(texts.len());
+    let mut heights = Vec::with_capacity(texts.len());
+    let mut y = 0.0;
+    for text in &texts {
+        let height = layout(text, false, style.text).size().y;
+        tops.push(y);
+        heights.push(height);
+        y += height + gap;
+    }
+    let total = (y - gap).max(0.0);
+    // `offset` is the point of the text at the middle of the screen.
+    let first = screen.height() / 2.0 - pad;
+    let offset = if lyrics.synced {
+        let target = active.map_or(first, |line| tops[line] + heights[line] / 2.0);
+        let shown = ctx.animate_value_with_time(style.id.with(&now.uri), target, 0.28);
+        if (shown - target).abs() > 0.1 {
             ctx.request_repaint();
         }
         shown
     } else {
-        let id = egui::Id::new(("strip-scroll", &now.uri));
-        let scroll = ctx.input(|input| {
-            let over = input.pointer.hover_pos().is_some_and(|at| screen.contains(at));
-            if over { input.smooth_scroll_delta.y } else { 0.0 }
-        });
-        let last = lyrics.lines.len().saturating_sub(1) as f32;
-        let offset = ctx.data(|data| data.get_temp::<f32>(id)).unwrap_or(-0.6);
-        let offset = (offset - scroll / spacing).clamp(-0.6, last.max(-0.6));
+        let id = style.id.with(("scroll", &now.uri));
+        let scroll = if wheel {
+            ctx.input(|input| {
+                let over = input.pointer.hover_pos().is_some_and(|at| screen.contains(at));
+                if over { input.smooth_scroll_delta.y } else { 0.0 }
+            })
+        } else {
+            0.0
+        };
+        let last = (total - screen.height() / 2.0 + pad).max(first);
+        let offset = ctx.data(|data| data.get_temp::<f32>(id)).unwrap_or(first);
+        let offset = (offset - scroll).clamp(first, last);
         ctx.data_mut(|data| data.insert_temp(id, offset));
         offset
     };
-    let fit = screen.width() - 24.0;
-    for (index, line) in lyrics.lines.iter().enumerate() {
-        let y = center.y + (index as f32 - shown) * spacing;
-        if y < screen.min.y - spacing || y > screen.max.y + spacing {
+    let middle = screen.center().y;
+    let half = screen.height() / 2.0;
+    for (index, text) in texts.iter().enumerate() {
+        let top = middle + tops[index] - offset;
+        if top > screen.max.y || top + heights[index] < screen.min.y {
             continue;
         }
         let sung = active == Some(index);
-        let distance = ((index as f32 - shown).abs() / 2.2).min(1.0);
-        let (font, color) = if sung {
-            (egui::FontId::proportional(16.0), STRIP_SUNG)
+        // Quieter away from the middle, and quietest at the edges.
+        let distance = ((top + heights[index] / 2.0 - middle).abs() / half).min(1.0);
+        let color = if sung {
+            style.sung
         } else {
-            (egui::FontId::proportional(13.0), STRIP_TEXT.gamma_multiply(1.0 - distance * 0.65))
+            style.text.gamma_multiply(1.0 - distance * distance * 0.7)
         };
-        let text = if line.text.is_empty() { "\u{266a}" } else { line.text.as_str() };
-        let galley = painter.layout(text.to_owned(), font, color, f32::INFINITY);
-        // A long line shrinks to fit rather than running off the screen.
-        let scale = (fit / galley.size().x).min(1.0);
-        let galley = if scale < 1.0 {
-            let font = egui::FontId::proportional(if sung { 16.0 } else { 13.0 } * scale.max(0.6));
-            painter.layout(text.to_owned(), font, color, fit)
-        } else {
-            galley
-        };
-        let at = egui::pos2(center.x - galley.size().x / 2.0, y - galley.size().y / 2.0);
-        painter.galley(at, galley, color);
+        let galley = layout(text, sung, color);
+        painter.galley(pos2(screen.center().x, top.round()), galley, color);
     }
     // The next line is never more than a beat away: keep the clock moving.
     if lyrics.synced && now.playing {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
+}
+
+/// Where a skin shows the lyrics in its playlist's place, in this window.
+fn lyrics_area_id(ctx: &egui::Context) -> Id {
+    Id::new(("wmp-lyrics-area", ctx.viewport_id()))
+}
+
+fn take_lyrics_area(ctx: &egui::Context) -> Option<Rect> {
+    let id = lyrics_area_id(ctx);
+    ctx.data_mut(|data| {
+        let area = data.get_temp::<Rect>(id);
+        data.remove::<Rect>(id);
+        area
+    })
+}
+
+/// The lyrics where a skin's playlist would be, in its colours and a size
+/// that follows its type.
+fn draw_drawer_lyrics(
+    app: &App,
+    ui: &Ui,
+    rect: Rect,
+    clip: &[Box2],
+    size_px: f32,
+    [foreground, background, highlight]: [Option<crate::skin::config::Rgb>; 3],
+    origin: Pos2,
+    unit: f32,
+) {
+    let ctx = ui.ctx().clone();
+    let id = lyrics_area_id(&ctx);
+    ctx.data_mut(|data| data.insert_temp(id, rect));
+    let rgb = |[r, g, b]: crate::skin::config::Rgb| Color32::from_rgb(r, g, b);
+    let style = LyricStyle {
+        // A list's rows are small; words to read along to want more.
+        size: (size_px * 1.35).max(12.0) * unit,
+        text: foreground.map_or(Color32::WHITE, rgb),
+        sung: highlight.map_or(STRIP_SUNG, rgb),
+        id: Id::new(("drawer-lyrics", ctx.viewport_id())),
+    };
+    for box2 in clip {
+        let area = world(*box2, origin, unit).intersect(ui.clip_rect());
+        let painter = ui.painter().with_clip_rect(area);
+        if let Some(background) = background {
+            painter.rect_filled(rect, 0.0, rgb(background));
+        }
+        draw_lyric_lines(app, &ctx, &painter, rect, &style, true);
     }
 }
 
@@ -528,6 +640,11 @@ fn key_code(key: egui::Key) -> Option<u32> {
 fn read_input(app: &mut App, ctx: &egui::Context, key: u32, origin: Pos2, unit: f32) {
     let events = ctx.input(|input| input.events.clone());
     let ours = take_pane_button(ctx);
+    // The lyrics in a playlist's place take its presses and wheel, which
+    // would otherwise pick and play the songs under them.
+    let lyrics = take_lyrics_area(ctx);
+    let on_lyrics = |at: Option<Pos2>| lyrics.zip(at).is_some_and(|(area, at)| area.contains(at));
+    let pointer = ctx.input(|input| input.pointer.latest_pos());
     let modifiers = ctx.input(|input| input.modifiers);
     let modifiers = Modifiers {
         shift: modifiers.shift,
@@ -562,6 +679,9 @@ fn read_input(app: &mut App, ctx: &egui::Context, key: u32, origin: Pos2, unit: 
                 if pressed && on_our_button(ours, pos) {
                     continue;
                 }
+                if !secondary && on_lyrics(Some(pos)) {
+                    continue;
+                }
                 if secondary || button == egui::PointerButton::Primary {
                     push(at(pos));
                     push(if pressed {
@@ -571,6 +691,7 @@ fn read_input(app: &mut App, ctx: &egui::Context, key: u32, origin: Pos2, unit: 
                     });
                 }
             }
+            egui::Event::MouseWheel { .. } if on_lyrics(pointer) => {}
             egui::Event::MouseWheel { delta, unit, .. } => {
                 let lines = match unit {
                     egui::MouseWheelUnit::Line => delta.y,
@@ -682,7 +803,7 @@ fn draw(app: &mut App, ui: &mut Ui, paint: &Paint, origin: Pos2, unit: f32, now:
             #[cfg(feature = "milkdrop")]
             let waiting = {
                 use crate::milkdrop::pane::{Picture, UV};
-                let picture = if app.settings.vis == VisMode::Off {
+                let picture = if app.settings.vis == VisMode::Off || !app.settings.skin_milkdrop {
                     Picture::None
                 } else {
                     let ctx = ui.ctx().clone();
@@ -727,6 +848,19 @@ fn draw(app: &mut App, ui: &mut Ui, paint: &Paint, origin: Pos2, unit: f32, now:
                 ui.painter().with_clip_rect(area).extend(shapes.clone());
             }
             moving
+        }
+        Paint::Lyrics {
+            area,
+            size_px,
+            foreground,
+            background,
+            highlight,
+            clip,
+        } => {
+            let rect = world(*area, origin, unit);
+            let colors = [Some(*foreground), *background, Some(*highlight)];
+            draw_drawer_lyrics(app, ui, rect, clip, *size_px, colors, origin, unit);
+            false
         }
         Paint::Art {
             area,

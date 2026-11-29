@@ -122,6 +122,17 @@ pub enum Paint {
         alpha: u8,
         clip: Clip,
     },
+    /// The lyrics, where the playlist would be, in its colours.
+    Lyrics {
+        area: Box2,
+        /// The list's type size, in pixels.
+        size_px: f32,
+        foreground: Rgb,
+        background: Option<Rgb>,
+        /// The colour the list gives the song playing.
+        highlight: Rgb,
+        clip: Clip,
+    },
     /// The cover art, for a video pane or an album-art picture.
     Art {
         area: Box2,
@@ -195,6 +206,9 @@ impl Painter<'_> {
         self.element(root, 0.0, 0.0, 255.0, &clip);
         for (id, area, alpha, inside) in std::mem::take(&mut self.on_top) {
             match self.view.elements[id].kind {
+                Kind::Playlist if self.deck.lyrics_in_playlist => {
+                    self.lyrics(id, area, &inside);
+                }
                 Kind::Playlist | Kind::ListBox => self.list(id, area, &inside),
                 Kind::Video => self.video(id, area, &inside),
                 _ => self.effects(area, alpha, &inside),
@@ -1081,6 +1095,26 @@ impl Painter<'_> {
     }
 
     /// A playlist or list box: its background, then a row of text each.
+    /// The playlist's place, colours and type, for the lyrics to take.
+    fn lyrics(&mut self, id: ElementId, area: Box2, clip: &Clip) {
+        let element = &self.view.elements[id];
+        let size_px = if element.props.contains_key("fontsize") {
+            font_of(element).0
+        } else {
+            8.0 * PIXELS_PER_POINT
+        };
+        self.out.push(Paint::Lyrics {
+            area,
+            size_px,
+            foreground: element.color("foregroundcolor").unwrap_or([0, 0, 0]),
+            background: element
+                .str("backgroundcolor")
+                .map_or(Some([255, 255, 255]), |text| color(&text)),
+            highlight: element.color("itemplayingcolor").unwrap_or([0, 255, 0]),
+            clip: clip_to(clip, area),
+        });
+    }
+
     fn list(&mut self, id: ElementId, area: Box2, clip: &Clip) {
         let rows = list_rows(self.view, self.deck, id);
         let element = &self.view.elements[id];

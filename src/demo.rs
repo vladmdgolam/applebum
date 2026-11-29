@@ -1745,6 +1745,15 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                     app.winamp.demo_sounding = true;
                 }
             }
+            // Lyrics in a Windows Media Player skin: give them after the skin.
+            "skin-lyrics-drawer" | "skin-lyrics-strip" => {
+                if surface == "skin-lyrics-drawer" {
+                    app.settings.skin_lyrics_drawer = true;
+                } else {
+                    app.settings.skin_lyrics = true;
+                }
+                app.lyrics = Loadable::Loaded(Some(sample_lyrics()));
+            }
             // MilkDrop with something to answer, beside a skin: give it
             // after the skin, whose window the Winamp frame then opens from.
             "milkdrop-framed" => {

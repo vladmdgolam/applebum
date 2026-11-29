@@ -54,6 +54,8 @@ pub struct Deck {
     pub eq_preset: Option<usize>,
     /// The visualisation: 0 bars, 1 sound wave, 2 none.
     pub effect: usize,
+    /// The playlist shows the lyrics instead of the songs.
+    pub lyrics_in_playlist: bool,
 }
 
 impl Default for Deck {
@@ -77,6 +79,7 @@ impl Default for Deck {
             eq_presets: Vec::new(),
             eq_preset: None,
             effect: 0,
+            lyrics_in_playlist: false,
         }
     }
 }

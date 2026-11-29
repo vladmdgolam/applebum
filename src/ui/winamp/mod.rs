@@ -782,10 +782,38 @@ fn options_menu(app: &mut App, ui: &mut Ui, unit: f32) {
         }
     });
     if app.winamp.skin.wmp.is_some() {
+        let mut drawer = app.settings.skin_lyrics_drawer;
+        if ui
+            .checkbox(&mut drawer, "Lyrics in the playlist drawer")
+            .on_hover_text("Open the skin's playlist to see them")
+            .clicked()
+        {
+            app.actions.push(Action::ToggleSkinLyricsDrawer);
+        }
         let mut lyrics = app.settings.skin_lyrics;
-        if ui.checkbox(&mut lyrics, "Lyrics panel").clicked() {
+        if ui.checkbox(&mut lyrics, "Lyrics under the player").clicked() {
             app.actions.push(Action::ToggleSkinLyrics);
         }
+        ui.separator();
+        ui.label("Screen");
+        let showing = (app.settings.vis, app.settings.skin_milkdrop && app.settings.vis != VisMode::Off);
+        let mut screens = vec![
+            (VisMode::Bars, false, gettext(locale, "Spectrum analyser")),
+            (VisMode::Scope, false, gettext(locale, "Oscilloscope")),
+        ];
+        if cfg!(feature = "milkdrop") {
+            let vis = if app.settings.vis == VisMode::Off { VisMode::Bars } else { app.settings.vis };
+            screens.push((vis, true, "MilkDrop".into()));
+        }
+        // Translators: The visualiser choice that shows no visualisation.
+        screens.push((VisMode::Off, false, pgettext(locale, "visualiser", "Nothing")));
+        for (vis, milkdrop, label) in screens {
+            let chosen = if milkdrop { showing.1 } else { !showing.1 && showing.0 == vis };
+            if ui.selectable_label(chosen, label.as_ref()).clicked() {
+                app.actions.push(Action::SetSkinScreen(vis, milkdrop));
+            }
+        }
+        ui.separator();
     }
     if app.taskbar_setting_visible() {
         let mut visible = app.settings.winamp_show_taskbar;
