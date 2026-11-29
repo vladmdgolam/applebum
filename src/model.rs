@@ -9,6 +9,27 @@ use crate::api::models::*;
 /// One table row: the playable, when it was added, who added it.
 pub type TableItem = (PlayableItem, Option<String>, Option<String>);
 
+/// An item pinned in Apple Music's library, as its pin shelf lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PinnedItem {
+    Track(Track),
+    Album(Album),
+    Playlist(Playlist),
+    Artist(Artist),
+}
+
+impl PinnedItem {
+    /// The resource's URI, which the views and player route on.
+    pub fn uri(&self) -> &str {
+        match self {
+            Self::Track(track) => &track.uri,
+            Self::Album(album) => &album.uri,
+            Self::Playlist(playlist) => &playlist.uri,
+            Self::Artist(artist) => &artist.uri,
+        }
+    }
+}
+
 /// Cached track-table rows for one page.
 ///
 /// Lives on the app, not in egui temp data, so it dies with page eviction,
@@ -674,6 +695,9 @@ impl TopPeriod {
 #[derive(Default)]
 pub struct HomeData {
     pub recently_played: Loadable<Vec<PlayHistory>>,
+    /// The items pinned in Apple Music's library. Empty when the privileged
+    /// endpoint is unavailable.
+    pub pinned: Loadable<Vec<PinnedItem>>,
     pub top_artists: Loadable<Vec<Artist>>,
     /// Active period selected for top songs.
     pub top_period: TopPeriod,

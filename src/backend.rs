@@ -170,6 +170,9 @@ pub enum ApiRequest {
         before: Option<String>,
         limit: u32,
     },
+    /// The items pinned in the user's Apple Music library. Only the Apple
+    /// route answers; it needs a privileged developer token.
+    Pinned,
     TopTracks {
         period: TopPeriod,
         offset: u32,
@@ -401,6 +404,7 @@ impl ApiRequest {
             self,
             Self::PlaybackState { .. }
                 | Self::RecentlyPlayed { .. }
+                | Self::Pinned
                 | Self::TopTracks { .. }
                 | Self::TopArtists { .. }
                 | Self::Recommendations { .. }
@@ -433,6 +437,7 @@ pub enum ApiResponse {
         limit: u32,
         result: ApiResult<CursorPage<PlayHistory>>,
     },
+    Pinned(ApiResult<Vec<crate::model::PinnedItem>>),
     TopTracks {
         period: TopPeriod,
         offset: u32,
@@ -4787,16 +4792,44 @@ impl Worker {
         let waker = self.waker.clone();
         let cache_dir = self.dirs.lyrics_cache_dir();
         let engine = self.engine.clone();
+        #[cfg(feature = "apple-music")]
+        let apple = self.apple.is_some();
         tokio::spawn(async move {
-            // A local file's own words go first, then Spotify's: they
-            // follow the recording exactly. Everything else, a signed-out
-            // session included, falls back to LRCLIB.
+            // A local file's own words go first, then Apple's own, then
+            // Spotify's: they follow the recording exactly. Everything else,
+            // a signed-out session included, falls back to LRCLIB.
             let own = match request.local_file {
                 Some(file) => tokio::task::spawn_blocking(move || crate::local_tags::lyrics(&file))
                     .await
                     .ok()
                     .flatten(),
-                None => None,
+                // An upload in the Music library keeps its own words in its
+                // file, which Apple's catalog does not have.
+                None => {
+                    #[cfg(target_os = "macos")]
+                    {
+                        let query = request.query.clone();
+                        tokio::task::spawn_blocking(move || crate::local_tags::media_lyrics(&query))
+                            .await
+                            .ok()
+                            .flatten()
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        None
+                    }
+                }
+            };
+            #[cfg(feature = "apple-music")]
+            // A file's untimed words give way to Apple's timed ones: they're
+            // found by title and artist, so a catalog song can match a file.
+            let own = match own {
+                Some(found) if found.synced || !apple => Some(found),
+                own if apple => crate::apple::privileged_lyrics(&request.uri)
+                    .await
+                    .filter(|apple| apple.synced || own.is_none())
+                    .or(own),
+                own => own,
             };
             let exact = match own {
                 Some(found) => Some(found),
@@ -5123,6 +5156,7 @@ fn operation_for(api: &ApiGateway, request: &ApiRequest) -> Operation {
         | ApiRequest::AddToQueue { .. }
         | ApiRequest::AddManyToQueue { .. } => Operation::Playback,
         ApiRequest::RecentlyPlayed { .. }
+        | ApiRequest::Pinned
         | ApiRequest::TopTracks { .. }
         | ApiRequest::TopArtists { .. }
         | ApiRequest::SavedTracks { .. }
@@ -5659,6 +5693,8 @@ async fn handle(
     let retry = command_device(&request).map(|device| (device.to_string(), request.clone()));
     let response = match request {
         ApiRequest::Me => ApiResponse::Me(routed!(me())),
+        // Apple's private endpoint answers this; elsewhere there is nothing.
+        ApiRequest::Pinned => ApiResponse::Pinned(Ok(Vec::new())),
         ApiRequest::Devices => ApiResponse::Devices(routed!(devices())),
         ApiRequest::PlaybackState { seq } => ApiResponse::PlaybackState {
             seq,

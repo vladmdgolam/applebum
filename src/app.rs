@@ -6635,6 +6635,7 @@ impl App {
         });
         self.load_made_for_you(force);
         self.load_new_releases();
+        self.load_pinned();
         // The podcast shelf reads from the saved shows. The first page of
         // them is the one the Podcasts shelf of the library asks for.
         if self.library.shows.loaded_once {
@@ -6644,9 +6645,18 @@ impl App {
         }
     }
 
+    /// Apple's library pins change rarely, so one read per Home refresh is
+    /// enough. Without a privileged token Apple answers with none.
+    fn load_pinned(&mut self) {
+        if !matches!(self.home.pinned, Loadable::NotLoaded | Loadable::Failed(_)) {
+            return;
+        }
+        self.home.pinned = Loadable::Loading;
+        self.backend.api(ApiRequest::Pinned);
+    }
+
     /// Asks for the New releases shelf again, keeping the cards it shows.
-    fn load_new_releases(&mut self) {
-        self.home.new_releases_generation += 1;
+    fn load_new_releases(&mut self) {        self.home.new_releases_generation += 1;
         if !self.home.new_releases_loading {
             self.home.awaiting += 1;
         }
@@ -8529,6 +8539,13 @@ impl App {
                     }
                 }
             },
+            ApiResponse::Pinned(result) => {
+                let items = result
+                    .as_ref()
+                    .map(|items| items.clone())
+                    .map_err(|error| error.to_string());
+                self.home.pinned.refresh(items);
+            }
             ApiResponse::TopTracks {
                 period,
                 offset,

@@ -47,14 +47,53 @@ MusicKit only works from a signed app whose App ID has it enabled.
    ```
 3. Build, sign and open it:
    ```sh
-   scripts/run-apple.sh
+   scripts/run-apple.sh          # build and open from target/release
+   scripts/run-apple.sh install  # also replace /Applications/Applebum.app, the Dock's copy
    ```
    The first build also downloads Mbed TLS. The app lands in
-   `target/release/Applebum.app`; copy it to `/Applications` to keep it.
+   `target/release/Applebum.app`; `install` puts the same build in
+   `/Applications` so launching from the Dock uses it. Set `APP_DIR` to
+   install somewhere else.
 
 macOS asks for Apple Music, audio capture and local network access the first
 time. Audio capture is how volume, the equalizer, visualizers and AirPlay get
 the sound. It stays in memory and is never recorded.
+
+## Lyrics and pins from Apple Music
+
+Applebum can read Apple Music's own timed lyrics and the items pinned in your
+library. Both live behind Apple's private API and need a **privileged developer
+token** — not the ordinary MusicKit one. Apple doesn't hand these out; this is
+for your own account and your own build, and the endpoints can change or
+disappear at any time. Without a token the app simply falls back to LRCLIB and
+hides the Pinned shelf.
+
+Put the token in either place:
+
+```sh
+# Environment, when launching from a terminal
+export APPLEBUM_PRIVILEGED_TOKEN='eyJ...'
+
+# Or the app's config folder, which survives Finder launches
+mkdir -p "$HOME/Library/Application Support/xyz.vladik.applebum"
+printf '%s' 'eyJ...' > "$HOME/Library/Application Support/xyz.vladik.applebum/privileged-token"
+```
+
+Pins also need the signed-in user's `Media-User-Token` from the same browser
+request. The app asks MusicKit for one first; if the captured token is a web
+one, MusicKit's may not pair with it, so keep a copy as a fallback:
+
+```sh
+printf '%s' '0.AgJV...' > "$HOME/Library/Application Support/xyz.vladik.applebum/media-user-token"
+```
+
+`scripts/check-apple-token.sh` verifies both without printing them.
+
+Songs you uploaded to your library keep their own lyrics in the files Music.app
+stores under `~/Music/Music/Media.localized` (ID3 `USLT`, a `.lrc` beside the
+file, or a FLAC `LYRICS` comment). Applebum reads those first and they don't
+need the private token. Untimed words in a file give way to Apple's timed
+lyrics when Apple has them, since a file is matched by title and artist.
 
 ## Skins
 

@@ -31,6 +31,8 @@ type Reply = extern "C" fn(*mut c_void, i32, *const u8, usize);
 unsafe extern "C" {
     fn am_authorize(context: *mut c_void, reply: Reply);
     fn am_request(path: *const c_char, context: *mut c_void, reply: Reply);
+    fn am_privileged_available() -> i32;
+    fn am_privileged_request(path: *const c_char, context: *mut c_void, reply: Reply);
     fn am_load(json: *const c_char, context: *mut c_void, reply: Reply);
     fn am_control(operation: i32, value: f64);
     fn am_stop();
@@ -101,6 +103,105 @@ async fn get(path: &str) -> ApiResult<Value> {
             ),
         })
     }
+}
+
+/// Whether the owner configured a privileged developer token, which Apple's
+/// private endpoints (lyrics, library pins) need.
+fn privileged_available() -> bool {
+    unsafe { am_privileged_available() == 1 }
+}
+
+/// A GET against Apple's private amp-api, with the privileged developer token
+/// and the signed-in user token attached. `{storefront}` is the user's country.
+async fn privileged_get(path: &str) -> ApiResult<Value> {
+    let path = c_string(path);
+    let (status, body) =
+        call(|context, reply| unsafe { am_privileged_request(path.as_ptr(), context, reply) })
+            .await;
+    if (200..300).contains(&status) {
+        serde_json::from_slice(&body).map_err(|error| ApiError::Decode(error.to_string()))
+    } else {
+        Err(ApiError::Status {
+            status: status.max(0) as u16,
+            message: format!(
+                "Apple Music returned {status}: {}",
+                String::from_utf8_lossy(&body)
+            ),
+        })
+    }
+}
+
+/// Apple's private lyrics for a catalog song, in TTML, as lines the panel can
+/// follow. `None` when there is no privileged token or Apple has no lyrics.
+pub async fn privileged_lyrics(uri: &str) -> Option<crate::lyrics::Lyrics> {
+    let id = uri.strip_prefix("spotify:track:")?;
+    if !id.chars().all(|c| c.is_ascii_digit()) || !privileged_available() {
+        return None;
+    }
+    let found = match privileged_get(&format!(
+        "/v1/catalog/{{storefront}}/songs/{id}/syllable-lyrics"
+    ))
+    .await
+    {
+        Ok(found) => found,
+        // Plenty of songs carry no lyrics; that is not worth a warning.
+        Err(ApiError::Status { status: 404, .. }) => {
+            log::debug!("apple: no lyrics for {id} (HTTP 404)");
+            return None;
+        }
+        Err(error) => {
+            log::warn!("apple: privileged lyrics unavailable: {error}");
+            return None;
+        }
+    };
+    let ttml = found["data"].get(0)?["attributes"]["ttml"].as_str()?;
+    let lyrics = crate::lyrics::from_ttml(ttml);
+    if let Some(lyrics) = &lyrics {
+        log::debug!("apple: {} lyric lines from Apple Music", lyrics.lines.len());
+    }
+    lyrics
+}
+
+/// The items pinned in the user's library, in Apple's pin order.
+async fn pinned_items() -> ApiResult<Vec<crate::model::PinnedItem>> {
+    if !privileged_available() {
+        log::debug!("apple: no privileged developer token, so nothing is pinned to show");
+        return Ok(Vec::new());
+    }
+    let found = privileged_get(
+        "/v1/me/library/pins?limit=50&art%5Burl%5D=f&format%5Bresources%5D=map&meta=libraryPin&l=en-GB&include%5Blibrary-songs%5D=albums,artists&include%5Blibrary-artists%5D=catalog",
+    )
+    .await
+    .inspect_err(|error| log::warn!("apple: library pins unavailable: {error}"))?;
+    let items = pinned_from(&found);
+    log::info!("apple: {} pinned items", items.len());
+    Ok(items)
+}
+
+fn pinned_from(found: &Value) -> Vec<crate::model::PinnedItem> {
+    use crate::model::PinnedItem;
+    let resources = &found["resources"];
+    let mut items = Vec::new();
+    for reference in found["data"].as_array().into_iter().flatten() {
+        let id = text(reference, "id");
+        let map = match reference["type"].as_str() {
+            Some("library-songs") => "library-songs",
+            Some("library-albums") => "library-albums",
+            Some("library-playlists") => "library-playlists",
+            Some("library-artists") => "library-artists",
+            _ => continue,
+        };
+        let Some(resource) = resources.get(map).and_then(|list| list.get(id.as_str())) else {
+            continue;
+        };
+        items.push(match map {
+            "library-songs" => PinnedItem::Track(track(resource)),
+            "library-albums" => PinnedItem::Album(album(resource)),
+            "library-playlists" => PinnedItem::Playlist(playlist(resource)),
+            _ => PinnedItem::Artist(artist(resource)),
+        });
+    }
+    items
 }
 
 /// A change to the user's account: POST, PUT or DELETE.
@@ -780,6 +881,7 @@ fn account() -> User {
 pub async fn dispatch(request: &ApiRequest) -> Option<ApiResponse> {
     Some(match request {
         ApiRequest::Me => ApiResponse::Me(Ok(account())),
+        ApiRequest::Pinned => ApiResponse::Pinned(pinned_items().await),
         ApiRequest::Devices => ApiResponse::Devices(speakers().await),
         ApiRequest::Transfer { device_id, .. } => ApiResponse::Transferred {
             device_id: device_id.clone(),
@@ -1432,6 +1534,11 @@ impl Client {
         MAC_VOLUME.store(crate::app::volume_to_percent(initial_volume), Ordering::Relaxed);
         let _ = EVENTS.set((events.clone(), waker.clone()));
         STARTED.store(true, Ordering::Release);
+        if privileged_available() {
+            log::info!("apple: privileged token found; Apple lyrics and pinned items are on");
+        } else {
+            log::info!("apple: no privileged token; lyrics fall back to LRCLIB and pins are off");
+        }
         let client = Self {
             events,
             waker,
@@ -1859,4 +1966,50 @@ fn start_route(shared: crate::eq::SharedEq, tap: Arc<crate::vis::AudioTap>) {
             }
         })
         .expect("the route thread starts");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pins_keep_apple_order_and_skip_what_cannot_open() {
+        let found = json!({
+            "data": [
+                {"id": "l.album1", "type": "library-albums"},
+                {"id": "i.song1", "type": "library-songs"},
+                {"id": "x.odd", "type": "library-something"},
+                {"id": "p.list1", "type": "library-playlists"},
+                {"id": "r.artist1", "type": "library-artists"},
+                {"id": "l.missing", "type": "library-albums"}
+            ],
+            "resources": {
+                "library-albums": {
+                    "l.album1": {"id": "l.album1", "attributes": {"name": "An Album"}}
+                },
+                "library-songs": {
+                    "i.song1": {"id": "i.song1", "attributes": {"name": "A Song", "artistName": "An Artist"}}
+                },
+                "library-playlists": {
+                    "p.list1": {"id": "p.list1", "attributes": {"name": "A Playlist"}}
+                },
+                "library-artists": {
+                    "r.artist1": {"id": "r.artist1", "attributes": {"name": "An Artist"}}
+                }
+            }
+        });
+        let items = pinned_from(&found);
+        let kinds: Vec<&str> = items
+            .iter()
+            .map(|item| match item {
+                crate::model::PinnedItem::Track(_) => "song",
+                crate::model::PinnedItem::Album(_) => "album",
+                crate::model::PinnedItem::Playlist(_) => "playlist",
+                crate::model::PinnedItem::Artist(_) => "artist",
+            })
+            .collect();
+        assert_eq!(kinds, ["album", "song", "playlist", "artist"]);
+        assert_eq!(items[0].uri(), "spotify:album:l.album1");
+        assert_eq!(items[1].uri(), "spotify:track:i.song1");
+    }
 }

@@ -189,6 +189,111 @@ public func amSend(
   }
 }
 
+// MARK: - Privileged endpoints
+
+/// Apple Music's private API needs a privileged developer token, which the
+/// public MusicKit never hands out. The owner supplies one for their own
+/// account: in `APPLEBUM_PRIVILEGED_TOKEN`, or in the file below.
+private func privilegedToken() -> String? {
+  configuredSecret(environment: "APPLEBUM_PRIVILEGED_TOKEN", file: "privileged-token")
+}
+
+/// The captured `Media-User-Token`, used when MusicKit's user token does not
+/// pair with the privileged developer token (a web-issued one may not).
+private func configuredMediaUserToken() -> String? {
+  configuredSecret(environment: "APPLEBUM_MEDIA_USER_TOKEN", file: "media-user-token")
+}
+
+private func configuredSecret(environment name: String, file: String) -> String? {
+  if let value = ProcessInfo.processInfo.environment[name]?
+    .trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty
+  {
+    return value
+  }
+  guard
+    let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+  else { return nil }
+  let path = support.appendingPathComponent("xyz.vladik.applebum/\(file)")
+  guard let text = try? String(contentsOf: path, encoding: .utf8) else { return nil }
+  let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+  return value.isEmpty ? nil : value
+}
+
+/// The user tokens to try, in order: the captured one, then MusicKit's.
+private func privilegedUserTokens(for developerToken: String) async -> [String] {
+  var tokens: [String] = []
+  if let captured = configuredMediaUserToken() {
+    tokens.append(captured)
+  }
+  if let fresh = try? await MusicUserTokenProvider()
+    .userToken(for: developerToken, options: .ignoreCache), !fresh.isEmpty,
+    !tokens.contains(fresh)
+  {
+    tokens.append(fresh)
+  }
+  return tokens
+}
+
+/// Whether a privileged token is configured, so the interface knows if the
+/// endpoints can answer at all.
+@_cdecl("am_privileged_available")
+public func amPrivilegedAvailable() -> Int32 {
+  privilegedToken() == nil ? 0 : 1
+}
+
+/// GET against amp-api.music.apple.com with the privileged developer token and
+/// the signed-in user's music user token. `{storefront}` is the user's country.
+@_cdecl("am_privileged_request")
+public func amPrivilegedRequest(
+  _ path: UnsafePointer<CChar>, _ context: UnsafeMutableRawPointer?, _ reply: @escaping AMReply
+) {
+  let pending = Pending(context: context, reply: reply)
+  let template = String(cString: path)
+  Task {
+    guard let token = privilegedToken() else {
+      pending.send(403, "no privileged developer token")
+      return
+    }
+    do {
+      let country = try await MusicDataRequest.currentCountryCode
+      let resolved = template.replacingOccurrences(of: "{storefront}", with: country)
+      guard let url = URL(string: "https://amp-api.music.apple.com" + resolved) else {
+        pending.send(-1, "bad path: \(resolved)")
+        return
+      }
+      let tokens = await privilegedUserTokens(for: token)
+      var lastStatus: Int32 = -1
+      var lastData = Data("no music user token".utf8)
+      // Lyrics may answer without a user token; pins need one. A captured
+      // web user token and MusicKit's are tried in turn.
+      for userToken in tokens.isEmpty ? [""] : tokens {
+        var request = URLRequest(url: url)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if !userToken.isEmpty {
+          request.setValue(userToken, forHTTPHeaderField: "Media-User-Token")
+        }
+        request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
+        do {
+          let (data, response) = try await URLSession.shared.data(for: request)
+          let status = Int32((response as? HTTPURLResponse)?.statusCode ?? -1)
+          if (200..<300).contains(status) {
+            pending.send(status, data)
+            return
+          }
+          lastStatus = status
+          lastData = data
+        } catch {
+          lastStatus = -1
+          lastData = Data(String(describing: error).utf8)
+        }
+      }
+      pending.send(lastStatus, lastData)
+    } catch {
+      pending.send(-1, String(describing: error))
+    }
+  }
+}
+
 // MARK: - Playback
 
 @MainActor private func describe(_ song: Song) -> [String: Any] {
