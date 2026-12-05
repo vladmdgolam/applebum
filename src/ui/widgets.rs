@@ -3702,7 +3702,10 @@ pub const AUTHOR_URL: &str = "https://paolino.me";
 
 /// "Built with love by Carmine Paolino", with the name linking to
 /// [`AUTHOR_URL`]. Returns whether the name was clicked.
-pub fn credit(ui: &mut Ui, palette: &Palette, locale: Locale) -> bool {
+pub fn credit(ui: &mut Ui, palette: &Palette, locale: Locale) -> Option<&'static str> {
+    if crate::APPLE_UI {
+        return apple_credit(ui, palette);
+    }
     // Translators: {name} is replaced by the author's name, shown as a link.
     let sentence = gettext(locale, "Built with love by {name}");
     let (before, after) = sentence.split_once("{name}").unwrap_or((&sentence, ""));
@@ -3716,6 +3719,32 @@ pub fn credit(ui: &mut Ui, palette: &Palette, locale: Locale) -> bool {
             .clicked();
         if !after.is_empty() {
             theme::text(ui, after, theme::regular(13.0), palette.secondary);
+        }
+    });
+    clicked.then_some(AUTHOR_URL)
+}
+
+/// Applebum's own website, linked from its credit line.
+pub const APPLEBUM_AUTHOR_URL: &str = "https://vladik.xyz/";
+
+/// "Built with love by Vlad, on Spotifast by Carmine Paolino", each name
+/// linking to its site. Returns the address of the one clicked.
+fn apple_credit(ui: &mut Ui, palette: &Palette) -> Option<&'static str> {
+    let mut clicked = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        theme::text(ui, "\u{2665}  ", theme::regular(13.0), palette.danger);
+        for (words, name, url) in [
+            ("Built with love by ", "Vlad", APPLEBUM_AUTHOR_URL),
+            (", on Spotifast by ", "Carmine Paolino", AUTHOR_URL),
+        ] {
+            theme::text(ui, words, theme::regular(13.0), palette.secondary);
+            if theme::link(ui, name, theme::medium(13.0), palette.text)
+                .on_hover_text(url)
+                .clicked()
+            {
+                clicked = Some(url);
+            }
         }
     });
     clicked

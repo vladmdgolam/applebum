@@ -331,7 +331,8 @@ private func privileged(method: String, template: String, body: String, pending:
 /// The songs queued by hand that are still to come, in order. They sit right
 /// after the current song, ahead of the rest of the playlist or album.
 /// `asked` is the ID the app queued the song by, which Apple may answer with another.
-@MainActor private var handQueued: [(asked: String, id: String)] = []
+/// `entry` is its place in the player's queue and `id` the song Apple resolved.
+@MainActor private var handQueued: [(asked: String, id: String, entry: String)] = []
 /// Queue changes run one after another, in the order they were asked for.
 @MainActor private var queueChange: Task<Void, Never>?
 
@@ -346,9 +347,17 @@ private func privileged(method: String, template: String, body: String, pending:
     handQueued = []
     return nil
   }
-  let upcoming = entries[(at + 1)...].map { $0.item?.id.rawValue ?? "" }
-  while !handQueued.isEmpty && !upcoming.starts(with: handQueued.map(\.id)) {
-    handQueued.removeFirst()
+  // The player may hand an entry back under either name, so both count.
+  let upcoming = Array(entries[(at + 1)...])
+  func stillAhead() -> Bool {
+    handQueued.count <= upcoming.count
+      && zip(handQueued, upcoming).allSatisfy { queued, entry in
+        queued.entry == "\(entry.id)" || queued.id == entry.item?.id.rawValue
+      }
+  }
+  while !handQueued.isEmpty && !stillAhead() {
+    let gone = handQueued.removeFirst()
+    NSLog("queue: %@ is no longer ahead (next is %@ / %@)", gone.id, upcoming.first.map { "\($0.id)" } ?? "-", upcoming.first?.item?.id.rawValue ?? "-")
   }
   return (at, handQueued.count)
 }
@@ -375,8 +384,9 @@ public func amEnqueue(_ id: UnsafePointer<CChar>, _ context: UnsafeMutableRawPoi
         }
         let player = ApplicationMusicPlayer.shared
         if let ahead = handQueuedAhead() {
-          player.queue.entries.insert(ApplicationMusicPlayer.Queue.Entry(song), at: ahead.current + 1 + ahead.count)
-          handQueued.append((id, song.id.rawValue))
+          let entry = ApplicationMusicPlayer.Queue.Entry(song)
+          player.queue.entries.insert(entry, at: ahead.current + 1 + ahead.count)
+          handQueued.append((id, song.id.rawValue, "\(entry.id)"))
         } else {
           try await player.queue.insert(song, position: .tail)
         }
