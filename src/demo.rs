@@ -1611,7 +1611,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 };
                 app.update = Some(crate::updates::Release {
                     version: "0.18.0".into(),
-                    url: "https://github.com/crmne/spotifast/releases/tag/v0.18.0".into(),
+                    url: "https://github.com/vladmdgolam/applebum/releases/tag/v0.18.0".into(),
                     published_at: None,
                 });
                 app.update_support = Some(Ok(installation.clone()));
@@ -1632,7 +1632,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 let version = "0.18.0";
                 let file = |name: &str| {
                     format!(
-                        "https://github.com/crmne/spotifast/releases/download/v{version}/{name}"
+                        "https://github.com/vladmdgolam/applebum/releases/download/v{version}/{name}"
                     )
                 };
                 let managed = |manager, command: Option<&str>| Route::Managed {
@@ -1674,7 +1674,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 };
                 app.update = Some(crate::updates::Release {
                     version: version.into(),
-                    url: format!("https://github.com/crmne/spotifast/releases/tag/v{version}"),
+                    url: format!("https://github.com/vladmdgolam/applebum/releases/tag/v{version}"),
                     published_at: None,
                 });
                 app.update_support = Some(Err(Notice {

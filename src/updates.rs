@@ -33,31 +33,34 @@ use std::sync::Mutex;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Where the release files are.
-const DOWNLOADS: &str = "https://github.com/crmne/spotifast/releases/download";
+const DOWNLOADS: &str = "https://github.com/vladmdgolam/applebum/releases/download";
 
 type UpdaterCache = Mutex<Option<(crate::settings::ProxyConfig, Updater)>>;
 static UPDATER: UpdaterCache = Mutex::new(None);
 
 pub const CONFIG: UpdateConfig = UpdateConfig {
     macos: MacConfig {
-        bundle_ids: &["rocks.spotifast.Applebum"],
+        // The App ID MusicKit is enabled for; scripts/release.sh signs it.
+        bundle_ids: &[BUNDLE_ID],
         executable_names: &["Applebum"],
         legacy_bundle_names: &[],
     },
-    // Releases publish an Ed25519 signature for checksums.txt. Require it
-    // before downloading an update, using the release workflow's public key.
+    // scripts/release.sh signs checksums.txt with Ed25519. An update is only
+    // downloaded once that signature checks out against this key.
     publisher_key: Some(include_str!("../assets/update-public-key.hex")),
-    // Releases build their AppImages before publishing, so the signed
-    // checksums.txt lists them (#737): an AppImage replaces itself with the
-    // next one.
-    appimage: true,
+    // Only Apple silicon Macs: the sound tap needs macOS 14.4 anyway.
+    mac_target: fastframe_update::MacTarget::Arm64Only,
+    appimage: false,
     ..UpdateConfig::new(
-        "crmne/spotifast",
+        "vladmdgolam/applebum",
         "Applebum",
-        "spotifast",
+        "applebum",
         env!("CARGO_PKG_VERSION"),
     )
 };
+
+/// The bundle identifier releases are signed under.
+pub const BUNDLE_ID: &str = "com.madvanced-research.am-spike";
 
 /// An updater on Spotifast's HTTP client, through the configured proxy.
 pub fn updater(proxy: &crate::settings::ProxyConfig) -> anyhow::Result<Updater> {
@@ -440,8 +443,8 @@ mod tests {
     /// builds the AppImages into the signed checksums.txt;
     /// packaging/test-release-names.py checks that side.
     #[test]
-    fn appimages_update_themselves() {
-        const { assert!(CONFIG.appimage) };
+    fn releases_are_apple_silicon_disk_images() {
+        const { assert!(!CONFIG.appimage) };
     }
 
     /// A start with nothing downloaded starts as usual.
@@ -529,101 +532,6 @@ mod tests {
                 manager: Manager::Nix,
                 command: None
             })
-        );
-    }
-
-    #[test]
-    fn copr_upgrades_through_dnf_and_the_release_rpm_installs_the_new_file() {
-        let copr = || Some("Fedora Copr - user paolino".to_owned());
-        let dnf = "sudo dnf upgrade --refresh spotifast";
-        assert_eq!(
-            route(managed(Manager::Dnf, dnf), "0.18.0", "x86_64", copr, saved),
-            Some(Route::Copr {
-                command: Some(dnf.into())
-            })
-        );
-        // Another vendor's package (Fedora's own, say) is plain dnf.
-        let fedora = || Some("Fedora Project".to_owned());
-        assert_eq!(
-            route(
-                managed(Manager::Dnf, dnf),
-                "0.18.0",
-                "x86_64",
-                fedora,
-                saved
-            ),
-            Some(Route::Managed {
-                manager: Manager::Dnf,
-                command: Some(dnf.into())
-            })
-        );
-        for vendor in [None, Some(String::new()), Some("(none)".to_owned())] {
-            assert_eq!(
-                route(
-                    managed(Manager::Dnf, dnf),
-                    "0.18.0",
-                    "aarch64",
-                    || vendor.clone(),
-                    saved
-                ),
-                Some(Route::Rpm {
-                    command: "sudo dnf install https://github.com/crmne/spotifast/releases/download/v0.18.0/spotifast-0.18.0-1.aarch64.rpm".into()
-                }),
-                "{vendor:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_release_deb_and_flatpak_are_downloaded_then_installed() {
-        let deb = route(
-            managed(
-                Manager::Apt,
-                "sudo apt update && sudo apt install --only-upgrade spotifast",
-            ),
-            "0.18.0",
-            "aarch64",
-            no_vendor,
-            saved,
-        )
-        .unwrap();
-        assert_eq!(
-            deb,
-            Route::Deb {
-                download:
-                    "https://github.com/crmne/spotifast/releases/download/v0.18.0/spotifast_0.18.0_arm64.deb"
-                        .into(),
-                command: "sudo apt install ~/Downloads/spotifast_0.18.0_arm64.deb".into(),
-            }
-        );
-        let flatpak = route(
-            managed(Manager::Flatpak, "flatpak update rocks.spotifast.Spotifast"),
-            "0.18.0",
-            "x86_64",
-            no_vendor,
-            saved,
-        )
-        .unwrap();
-        assert_eq!(
-            flatpak.download(),
-            Some(
-                "https://github.com/crmne/spotifast/releases/download/v0.18.0/spotifast-v0.18.0-x86_64.flatpak"
-            )
-        );
-        assert_eq!(
-            flatpak.command(),
-            Some("flatpak install --user ~/Downloads/spotifast-v0.18.0-x86_64.flatpak")
-        );
-        // The release has no ARM Flatpak.
-        assert_eq!(
-            route(
-                managed(Manager::Flatpak, "flatpak update rocks.spotifast.Spotifast"),
-                "0.18.0",
-                "aarch64",
-                no_vendor,
-                saved
-            ),
-            None
         );
     }
 

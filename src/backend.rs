@@ -4526,16 +4526,6 @@ impl Worker {
     }
 
     fn check_for_updates(&self, manual: bool, source: crate::updates::Source) {
-        // Upstream's releases are Spotify builds: never replace this app with one.
-        #[cfg(feature = "apple-music")]
-        if self.apple.is_some() {
-            // Answered all the same, or the top bar waits on it forever.
-            self.emit(Event::UpdateChecked {
-                manual,
-                result: Ok(None),
-            });
-            return;
-        }
         // A proxy still being restored or refused blocks the check, as it
         // blocks every other request.
         let usable = self.http.client().map(|_| ());

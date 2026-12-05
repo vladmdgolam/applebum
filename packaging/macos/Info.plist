@@ -2,38 +2,26 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>Spotifast</string>
-    <key>CFBundleDisplayName</key><string>Spotifast</string>
+    <key>CFBundleName</key><string>Applebum</string>
+    <key>CFBundleDisplayName</key><string>Applebum</string>
     <key>CFBundleIdentifier</key><string>__IDENTIFIER__</string>
-    <key>CFBundleExecutable</key><string>__EXECUTABLE__</string>
-    <key>CFBundleIconFile</key><string>spotifast</string>
+    <key>CFBundleExecutable</key><string>Applebum</string>
+    <key>CFBundleIconFile</key><string>applebum</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>__VERSION__</string>
     <key>CFBundleVersion</key><string>__BUILD__</string>
-    <key>LSMinimumSystemVersion</key><string>11.0</string>
+    <!-- The sound tap the visualizers listen through needs macOS 14.4. -->
+    <key>LSMinimumSystemVersion</key><string>14.4</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
-    <key>NSLocalNetworkUsageDescription</key><string>Find Spotify Connect and Google Cast speakers on your local network.</string>
-    <key>NSAudioCaptureUsageDescription</key><string>Process Spotifast's Soloist player for the equalizer and music visualizers. Audio is not recorded or saved.</string>
+    <key>NSAppleMusicUsageDescription</key><string>Search and play Apple Music, and show your library.</string>
+    <key>NSAudioCaptureUsageDescription</key><string>Lets the visualizers react to the song playing. Nothing is recorded.</string>
+    <key>NSLocalNetworkUsageDescription</key><string>Finds your HomePods so Applebum can play on them.</string>
     <key>NSBonjourServices</key>
     <array>
-        <string>_spotify-connect._tcp</string>
-        <string>_googlecast._tcp</string>
+        <string>_airplay._tcp</string>
     </array>
-    <!-- Spotify links (spotify:track:…) open in Spotifast; src/mac_links.rs
-         takes them. Launch Services notes this when the app is first opened. -->
-    <key>CFBundleURLTypes</key>
-    <array>
-        <dict>
-            <key>CFBundleURLName</key><string>Spotify link</string>
-            <key>CFBundleURLSchemes</key>
-            <array>
-                <string>spotify</string>
-            </array>
-            <key>CFBundleTypeRole</key><string>Viewer</string>
-        </dict>
-    </array>
-    <key>NSHumanReadableCopyright</key><string>© 2026 Carmine Paolino. MIT License. Not affiliated with Spotify AB.</string>
+    <key>NSHumanReadableCopyright</key><string>© 2026 Vlad Md Golam and Carmine Paolino. MIT License. Not affiliated with Apple.</string>
 </dict>
 </plist>
