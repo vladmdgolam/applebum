@@ -434,8 +434,8 @@ fn first_ranks<'a>(
     ranks
 }
 
-/// Applies the selected library order, then places pins first in their saved
-/// order. New playlists precede a saved local arrangement, and pinned playlists
+/// Applies the selected library order, then places pins first: Apple Music's
+/// own pins in Apple's order, then the ones made here in their saved order. New playlists precede a saved local arrangement, and pinned playlists
 /// are shown at the top level rather than inside their folders.
 fn order_entries(app: &App, shelf: Filter, sort: LibrarySort, entries: &mut [Entry]) {
     match sort {
@@ -507,7 +507,7 @@ fn order_entries(app: &App, shelf: Filter, sort: LibrarySort, entries: &mut [Ent
         LibrarySort::Spotify => entries.sort_by_key(|entry| entry.liked),
         LibrarySort::Library => {}
     }
-    let pins = app.settings.library_pins();
+    let pins = app.shown_library_pins();
     let ranks = first_ranks(pins.iter().map(String::as_str));
     entries.sort_by_cached_key(|entry| {
         ranks
@@ -1377,7 +1377,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
 
     order_entries(app, filter, sort, &mut entries);
     let custom_order = filter == Filter::Playlists && sort == LibrarySort::Local;
-    let pins = app.settings.library_pins();
+    let pins = app.shown_library_pins();
     let pinned_rows = entries
         .iter()
         .take_while(|entry| pins.iter().any(|key| key == entry.ordering_key()))
@@ -1808,7 +1808,7 @@ fn library_grid(
         return;
     }
     let palette = app.palette;
-    let pins = app.settings.library_pins();
+    let pins = app.shown_library_pins();
     let playing_context = app.playing_context_uri();
     let context_playing = app.believed_playing();
     let current_page = app.page().clone();

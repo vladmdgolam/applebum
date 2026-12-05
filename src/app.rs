@@ -63,6 +63,8 @@ const PLAYLISTS_RETRY: Duration = Duration::from_secs(60);
 const BACKGROUND_QUIET: Duration = Duration::from_secs(1);
 /// How often coming back to the window reads the playlist tree again.
 const ROOTLIST_REFRESH: Duration = Duration::from_secs(5);
+/// The shortest wait between asking Apple Music again on coming back.
+const APPLE_REFRESH: Duration = Duration::from_secs(15);
 /// How far into a song Previous restarts it rather than stepping back,
 /// matching what librespot does during playback.
 const RESTART_BEFORE_PREVIOUS: u32 = 3_000;
@@ -880,6 +882,10 @@ pub struct App {
     rootlist_read_at: Option<Instant>,
     /// Whether the window had focus last frame.
     window_focused: bool,
+    /// When Apple Music was last asked again on coming back to the window.
+    apple_refreshed_at: Option<Instant>,
+    /// When Apple's pins and recent plays were last asked for.
+    apple_order_at: Option<Instant>,
     /// Coming back to the window asked for the tree, and it has not been
     /// read since.
     rootlist_wanted: bool,
@@ -1512,6 +1518,8 @@ impl App {
             account_caches_due: false,
             rootlist_read_at: None,
             window_focused: true,
+            apple_refreshed_at: None,
+            apple_order_at: None,
             rootlist_wanted: false,
             editable_by_grant: std::collections::BTreeSet::new(),
             pending_link: None,
@@ -6038,6 +6046,7 @@ impl App {
         if let Some(focused) = focused {
             if focused && !self.window_focused {
                 self.rootlist_wanted = true;
+                self.refresh_from_apple();
             }
             self.window_focused = focused;
         }
@@ -6088,6 +6097,7 @@ impl App {
             offset: 0,
             generation: library.playlists_generation,
         });
+        self.ask_apple_for_order();
     }
 
     /// Records a playlist created or removed here, replacing an earlier
@@ -6633,6 +6643,77 @@ impl App {
             self.request_home_episodes();
         } else if !self.library.shows.loading && self.library.shows.error.is_none() {
             self.load_more(Page::Podcasts);
+        }
+    }
+
+    /// The library's pins as the list shows them: what is pinned in Apple
+    /// Music, in Apple's order, then what was pinned here.
+    pub fn shown_library_pins(&self) -> Vec<String> {
+        let mut pins: Vec<String> = self
+            .home
+            .pinned
+            .get()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| match item {
+                crate::model::PinnedItem::Playlist(playlist) => Some(playlist.uri.clone()),
+                crate::model::PinnedItem::Album(album) => Some(album.uri.clone()),
+                _ => None,
+            })
+            .collect();
+        for pin in self.settings.library_pins() {
+            if !pins.contains(&pin) {
+                pins.push(pin);
+            }
+        }
+        pins
+    }
+
+    /// Reads again what Apple Music may have changed while another app was
+    /// in front: the playlists, the open one's songs, the pins and what was
+    /// played last. Apple sends no word of changes, so coming back asks.
+    fn refresh_from_apple(&mut self) {
+        if !cfg!(feature = "apple-music")
+            || !self.is_connected()
+            || self.apple_refreshed_at.is_some_and(|at| at.elapsed() < APPLE_REFRESH)
+        {
+            return;
+        }
+        self.apple_refreshed_at = Some(Instant::now());
+        if matches!(self.library.playlists, Loadable::Loaded(_))
+            && self.library.playlists_loading_since.is_none()
+        {
+            self.load_playlists();
+        } else {
+            self.ask_apple_for_order();
+        }
+        if let Page::Playlist(id) = self.page().clone()
+            && let Some(page) = self.playlist_pages.get(&id)
+            && page.pending_writes == 0
+        {
+            self.backend.api(ApiRequest::Playlist {
+                id,
+                generation: page.generation,
+            });
+        }
+    }
+
+    /// Apple Music's pins and recently played playlists and albums, which
+    /// order the library.
+    fn ask_apple_for_order(&mut self) {
+        // Startup reads the playlists more than once; one answer serves.
+        if !cfg!(feature = "apple-music")
+            || self.apple_order_at.is_some_and(|at| at.elapsed() < Duration::from_secs(5))
+        {
+            return;
+        }
+        self.apple_order_at = Some(Instant::now());
+        self.backend.api(ApiRequest::RecentContexts);
+        if !matches!(self.home.pinned, Loadable::Loading) {
+            if self.home.pinned.get().is_none() {
+                self.home.pinned = Loadable::Loading;
+            }
+            self.backend.api(ApiRequest::Pinned);
         }
     }
 
@@ -8560,6 +8641,10 @@ impl App {
                     }
                 }
             },
+            ApiResponse::RecentContexts(result) => match result {
+                Ok(uris) => self.adopt_recent_contexts(uris),
+                Err(error) => log::debug!("could not read what Apple played last: {error}"),
+            },
             ApiResponse::Pinned(result) => {
                 let items = result
                     .as_ref()
@@ -10447,6 +10532,25 @@ impl App {
         self.recent_contexts.retain(|held| held != uri);
         self.recent_contexts.insert(0, uri.to_string());
         self.recent_contexts.truncate(RECENT_CONTEXTS_KEPT);
+    }
+
+    /// Puts what Apple Music played last first in the Recently played
+    /// order, newest first, ahead of what only this app remembers.
+    fn adopt_recent_contexts(&mut self, uris: Vec<String>) {
+        if uris.is_empty() {
+            return;
+        }
+        let mut merged = uris;
+        for held in &self.recent_contexts {
+            if !merged.contains(held) {
+                merged.push(held.clone());
+            }
+        }
+        merged.truncate(RECENT_CONTEXTS_KEPT);
+        if merged != self.recent_contexts {
+            self.recent_contexts = merged;
+            self.session_dirty = true;
+        }
     }
 
     /// Whether the sidebar lists `uri`, so its order has a place for it.

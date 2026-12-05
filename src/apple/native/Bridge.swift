@@ -247,8 +247,24 @@ public func amPrivilegedAvailable() -> Int32 {
 public func amPrivilegedRequest(
   _ path: UnsafePointer<CChar>, _ context: UnsafeMutableRawPointer?, _ reply: @escaping AMReply
 ) {
-  let pending = Pending(context: context, reply: reply)
-  let template = String(cString: path)
+  privileged(
+    method: "GET", template: String(cString: path), body: "",
+    pending: Pending(context: context, reply: reply))
+}
+
+/// Any method against amp-api.music.apple.com, for the library changes the
+/// public API won't make, such as reordering a playlist's songs.
+@_cdecl("am_privileged_send")
+public func amPrivilegedSend(
+  _ method: UnsafePointer<CChar>, _ path: UnsafePointer<CChar>, _ body: UnsafePointer<CChar>,
+  _ context: UnsafeMutableRawPointer?, _ reply: @escaping AMReply
+) {
+  privileged(
+    method: String(cString: method), template: String(cString: path), body: String(cString: body),
+    pending: Pending(context: context, reply: reply))
+}
+
+private func privileged(method: String, template: String, body: String, pending: Pending) {
   Task {
     guard let token = privilegedToken() else {
       pending.send(403, "no privileged developer token")
@@ -268,6 +284,11 @@ public func amPrivilegedRequest(
       // web user token and MusicKit's are tried in turn.
       for userToken in tokens.isEmpty ? [""] : tokens {
         var request = URLRequest(url: url)
+        request.httpMethod = method
+        if !body.isEmpty {
+          request.httpBody = Data(body.utf8)
+          request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         if !userToken.isEmpty {
           request.setValue(userToken, forHTTPHeaderField: "Media-User-Token")

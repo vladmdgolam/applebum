@@ -173,6 +173,9 @@ pub enum ApiRequest {
     /// The items pinned in the user's Apple Music library. Only the Apple
     /// route answers; it needs a privileged developer token.
     Pinned,
+    /// The playlists and albums played last, for the library's
+    /// Recently played order. Only Apple Music answers.
+    RecentContexts,
     TopTracks {
         period: TopPeriod,
         offset: u32,
@@ -438,6 +441,7 @@ pub enum ApiResponse {
         result: ApiResult<CursorPage<PlayHistory>>,
     },
     Pinned(ApiResult<Vec<crate::model::PinnedItem>>),
+    RecentContexts(ApiResult<Vec<String>>),
     TopTracks {
         period: TopPeriod,
         offset: u32,
@@ -4359,6 +4363,11 @@ impl Worker {
         // Upstream's releases are Spotify builds: never replace this app with one.
         #[cfg(feature = "apple-music")]
         if self.apple.is_some() {
+            // Answered all the same, or the top bar waits on it forever.
+            self.emit(Event::UpdateChecked {
+                manual,
+                result: Ok(None),
+            });
             return;
         }
         // A proxy still being restored or refused blocks the check, as it
@@ -5157,6 +5166,7 @@ fn operation_for(api: &ApiGateway, request: &ApiRequest) -> Operation {
         | ApiRequest::AddManyToQueue { .. } => Operation::Playback,
         ApiRequest::RecentlyPlayed { .. }
         | ApiRequest::Pinned
+        | ApiRequest::RecentContexts
         | ApiRequest::TopTracks { .. }
         | ApiRequest::TopArtists { .. }
         | ApiRequest::SavedTracks { .. }
@@ -5695,6 +5705,7 @@ async fn handle(
         ApiRequest::Me => ApiResponse::Me(routed!(me())),
         // Apple's private endpoint answers this; elsewhere there is nothing.
         ApiRequest::Pinned => ApiResponse::Pinned(Ok(Vec::new())),
+        ApiRequest::RecentContexts => ApiResponse::RecentContexts(Ok(Vec::new())),
         ApiRequest::Devices => ApiResponse::Devices(routed!(devices())),
         ApiRequest::PlaybackState { seq } => ApiResponse::PlaybackState {
             seq,
