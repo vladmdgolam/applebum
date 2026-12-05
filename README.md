@@ -49,7 +49,7 @@ the volume, equalizer, visualizers and AirPlay.
 | **Desktop controls** | Keyboard shortcuts, media keys, a menu bar icon, and starting with your Mac. |
 | **Updates itself** | Releases are signed and notarized, and each copy updates to the next one. |
 
-![Home's Made for you, New releases and Recently played shelves](assets/readme/home-shelves.png)
+![Home's New releases, Recently played and Your top artists shelves](assets/readme/home-shelves.png)
 
 ## Two builds
 
