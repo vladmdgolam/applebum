@@ -1,44 +1,169 @@
-# Applebum
+<p align="center">
+  <img src="packaging/macos/icon-1024.png" alt="Applebum icon" width="88" height="88">
+</p>
 
-A fast, native Apple Music client for macOS with a Winamp face, MilkDrop
-visualizers, and AirPlay for this app alone.
+<h1 align="center">Applebum</h1>
 
-![Applebum wearing the Headspace skin, with its equalizer and playlist open](assets/readme/headspace.png)
+<p align="center"><strong>Apple Music, native and fast.</strong><br>A lightweight music app for macOS with a Winamp face.</p>
 
-*Above: the classic Windows Media Player skin Headspace, which isn't included;
-see [Skins](#skins). Below: the player as it comes.*
+<p align="center">
+  <a href="https://github.com/vladmdgolam/applebum/releases/latest"><strong>Download</strong></a> ·
+  <a href="#start-listening">Getting started</a> ·
+  <a href="#two-builds">Two builds</a> ·
+  <a href="#build-from-source">Build from source</a>
+</p>
 
-![Applebum's classic player](assets/readme/player.png)
+<p align="center">
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/Built_with-Rust-fa2d48" alt="Built with Rust"></a>
+  <a href="https://github.com/vladmdgolam/applebum/releases/latest"><img src="https://img.shields.io/badge/macOS_14.4%2B_%C2%B7_Apple_silicon-24292f" alt="macOS 14.4 or later on Apple silicon"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-fa2d48" alt="MIT license"></a>
+</p>
 
-It's a personal project built on [Spotifast](https://github.com/crmne/spotifast)
-by Carmine Paolino, which does the hard part: the interface, skins and
-visualizers. Applebum replaces Spotify with Apple Music through Apple's own
-MusicKit, so you need an **Apple Music subscription**. It decrypts nothing:
-Apple's player plays the music.
+Applebum is an Apple Music client written in Rust with
+[egui](https://www.egui.rs) and [fastframe](https://fastframe.dev). It's built
+on [Spotifast](https://github.com/crmne/spotifast) by Carmine Paolino, which
+does the hard part: the interface, the skins and the visualizers. Applebum
+replaces Spotify with Apple Music through Apple's own
+[MusicKit](https://developer.apple.com/musickit/), and has no browser engine.
 
-## What it does
+**You need an Apple Music subscription.** Applebum decrypts nothing: Apple's
+player plays the music, and Applebum only listens to its sound in memory for
+the volume, equalizer, visualizers and AirPlay.
 
-- **Opens quickly.** About 0.5 s to a window, against about 1.3 s for Music.app,
-  measured on one M1 Pro.
-- **Wears classic skins.** Winamp 2 (`.wsz`) and Windows Media Player (`.wmz`).
-- **Plays on a HomePod by itself.** Send only Applebum to a HomePod while your
-  Mac keeps its other sound. Choose it in Playback > Output.
-- **Has a volume and an equalizer,** which Apple's player doesn't offer apps.
-- **Uses your library,** including songs you uploaded. It doesn't need Music.app
-  open.
-- **MilkDrop** through [projectM](https://github.com/projectM-visualizer/projectm),
-  driven by the music playing.
+![Applebum's Home with pinned items, the playlist library and Made for you](assets/readme/home.png)
 
-## Install it
+[Features](#your-music-on-your-desktop) · [Two builds](#two-builds) · [Install](#install) · [First playback](#start-listening) · [Mini player](#the-winamp-mini-player) · [MilkDrop](#music-in-motion) · [Limits](#known-limits)
 
-Download `applebum-hackers-v….dmg` (or the regular `applebum-v….dmg`) from
-[Releases](https://github.com/vladmdgolam/applebum/releases) and drag Applebum to
-Applications. It needs macOS 14.4 or later on Apple silicon and an Apple Music
-subscription. It's signed and notarized, and it updates itself.
+## Your music, on your desktop
 
-## Build it
+| Feature | What you can do |
+|---|---|
+| **Opens quickly** | About 0.5 s to a window, against about 1.3 s for Music.app, measured on one M1 Pro. The playlist you start with is queued from the last launch. |
+| **Library and search** | Browse your playlists, albums, artists and library songs, including songs you uploaded. Search Apple Music's catalogue for songs, albums and artists. Music.app doesn't need to be open. |
+| **Home** | Made for you, New releases, Recommended for you and Recently played, from Apple Music's own recommendations. |
+| **Lyrics** | Timed lyrics from LRCLIB, and the lyrics stored in the files of songs you uploaded. The [hackers build](#two-builds) adds Apple's own timed lyrics. |
+| **AirPlay for one app** | Send only Applebum to a HomePod while your Mac keeps its other sound. Choose it in the device menu. |
+| **Volume and equalizer** | Apple's player offers apps neither, so Applebum has its own. |
+| **Winamp mini player** | Classic Winamp 2 and Windows Media Player skins, with an equalizer, playlist, lyrics and animated sound displays. |
+| **MilkDrop** | Music-reactive visuals in a window or full screen. |
+| **Desktop controls** | Keyboard shortcuts, media keys, a menu bar icon, and starting with your Mac. |
+| **Updates itself** | Releases are signed and notarized, and each copy updates to the next one. |
 
-You need macOS 15 or later on Apple Silicon, Xcode, [Rust](https://rustup.rs),
+![Home's Made for you, New releases and Recently played shelves](assets/readme/home-shelves.png)
+
+## Two builds
+
+Every release has two disk images, built from the same code. They differ in
+which of Apple's APIs they use.
+
+- **Applebum** (`applebum-v….dmg`) keeps to **Apple's public MusicKit API**. You
+  sign in with the Apple Account on your Mac and set up nothing else.
+- **Applebum for hackers** (`applebum-hackers-v….dmg`) also uses **Apple
+  Music's private API**, the one Apple's own web player talks to. It needs a
+  privileged token that you capture yourself. Without one it behaves like the
+  regular build.
+
+| | Applebum | Applebum for hackers |
+|---|:---:|:---:|
+| Play, queue, search, library, uploaded songs | ✓ | ✓ |
+| AirPlay to HomePods, volume, equalizer | ✓ | ✓ |
+| Skins and MilkDrop | ✓ | ✓ |
+| Home: Made for you, New releases, Recommended, Recently played | ✓ | ✓ |
+| Library sorted by what Apple Music played last | ✓ | ✓ |
+| Love a song or album | ✓ | ✓ |
+| Create a playlist, add songs to one | ✓ | ✓ |
+| Lyrics from LRCLIB and from uploaded files | ✓ | ✓ |
+| Apple Music's own timed lyrics | | ✓ |
+| Items pinned in Apple Music, on Home and atop the library | | ✓ |
+| Your top songs and artists, from Apple Music Replay | | ✓ |
+| Move or remove a playlist's songs | | ✓ |
+| Rename or delete a playlist | | ✓ |
+
+Each build updates itself to the next release of the same build.
+
+### The private token
+
+> [!WARNING]
+> The private API is not for third-party apps. Apple doesn't hand out these
+> tokens, can change or close the API at any time, and using it may go against
+> the Apple Media Services terms. A captured token gives access to your Apple
+> Music account, so treat it like a password, never share or commit it, and use
+> it with your own account only. This is at your own risk.
+
+The hackers build needs two values from a signed-in session of the
+[Apple Music web player](https://music.apple.com): the web player's
+**privileged developer token** and your **media user token**.
+[MusanovaKit](https://github.com/rryam/MusanovaKit), the library this approach
+comes from, explains how to find them in the browser's developer tools.
+
+Save them where Applebum looks:
+
+```sh
+dir="$HOME/Library/Application Support/xyz.vladik.applebum"
+mkdir -p "$dir"
+printf '%s' 'eyJ...' > "$dir/privileged-token"      # the Authorization header, without "Bearer "
+printf '%s' '0.AgJV...' > "$dir/media-user-token"   # the Media-User-Token header
+chmod 600 "$dir/privileged-token" "$dir/media-user-token"
+```
+
+`APPLEBUM_PRIVILEGED_TOKEN` and `APPLEBUM_MEDIA_USER_TOKEN` work too, when
+launching from a terminal. `scripts/check-apple-token.sh` verifies both without
+printing them. The developer token expires after a few months; when the private
+features stop, capture a new one.
+
+## Install
+
+| | |
+|---|---|
+| **Download** | Get `applebum-v….dmg`, or `applebum-hackers-v….dmg`, from [Releases](https://github.com/vladmdgolam/applebum/releases/latest) and drag Applebum to Applications. |
+| **Requirements** | macOS 14.4 or later on Apple silicon, and an Apple Music subscription. |
+| **From source** | See [Build from source](#build-from-source). It needs a paid Apple Developer membership. |
+
+## Start listening
+
+1. Open Applebum. macOS asks to let it use **Apple Music**: allow it. That is
+   the whole sign-in, with the Apple Account your Mac already uses.
+2. Allow **audio capture** when asked. It's how the volume, equalizer,
+   visualizers and AirPlay get the sound. Nothing is recorded.
+3. Allow **local network** access if you want to play on a HomePod.
+4. Pick something and press play. The first song after launch takes 2 to 3 s,
+   which Apple's player decides.
+
+If you said no to Apple Music, the window says how to turn it on under
+**System Settings → Privacy & Security → Media & Apple Music**.
+
+## The Winamp mini player
+
+A classic look for your music, with Winamp 2 `.wsz` and Windows Media Player
+`.wmz` skins, an equalizer, a playlist, and animated sound displays. Switch
+with **Cmd+Shift+M**, the shrink button, or Settings.
+
+<p align="center">
+  <img src="assets/readme/player.png" alt="Applebum's Winamp mini player with the built-in skin" width="320">
+</p>
+
+Windows Media Player skins can also show the lyrics: in the playlist drawer,
+in the equalizer drawer, or in a strip under the player. Right-click the skin
+to choose.
+
+![Applebum wearing the Windows Media Player skin Headspace, with its equalizer and playlist drawers open](assets/readme/headspace-open.png)
+
+*Headspace isn't included: its license doesn't allow redistribution.
+`scripts/install-headspace.sh` downloads it from the Internet Archive into
+your skins folder.* Drop any skin on the player, or put it in
+`~/Library/Application Support/xyz.vladik.applebum/skins`. Skins run their own
+scripts inside the app's interpreter, as they always did, so install ones you
+trust.
+
+## Music in motion
+
+MilkDrop, through [projectM](https://github.com/projectM-visualizer/projectm),
+reacts to the music playing, with more than 10,000 presets downloaded on first
+use. Open it from the visualiser button, Settings, or the mini player's menu.
+
+## Build from source
+
+You need macOS 15 or later on Apple silicon, Xcode, [Rust](https://rustup.rs),
 CMake (`brew install cmake`), and a paid
 [Apple Developer](https://developer.apple.com/programs/) membership, because
 MusicKit only works from a signed app whose App ID has it enabled.
@@ -55,118 +180,46 @@ MusicKit only works from a signed app whose App ID has it enabled.
 3. Build, sign and open it:
    ```sh
    scripts/run-apple.sh          # build and open from target/release
-   scripts/run-apple.sh install  # also replace /Applications/Applebum.app, the Dock's copy
+   scripts/run-apple.sh install  # also replace /Applications/Applebum.app
    ```
-   The first build also downloads Mbed TLS. The app lands in
-   `target/release/Applebum.app`; `install` puts the same build in
-   `/Applications` so launching from the Dock uses it. Set `APP_DIR` to
-   install somewhere else.
+   The first build also downloads Mbed TLS. Set `APP_DIR` to install somewhere
+   else.
 
-macOS asks for Apple Music, audio capture and local network access the first
-time. Audio capture is how volume, the equalizer, visualizers and AirPlay get
-the sound. It stays in memory and is never recorded.
+`main` builds the regular Applebum. The
+[`05-dec-hackers`](https://github.com/vladmdgolam/applebum/tree/05-dec-hackers)
+branch is the same code with the `private-api` Cargo feature on by default; on
+`main`, `cargo build --features private-api` does the same. `cargo test --lib`
+runs the unit tests.
 
-## Applebum for hackers
-
-This branch is the hackers build: `cargo build` turns on the `private-api`
-feature, and releases ship it as `applebum-hackers-…dmg` next to the regular
-`applebum-…dmg`. It's the same code as `main` with one switch flipped, so
-`main` merges in cleanly.
-
-It reads Apple Music's private API for Apple's own timed lyrics, the items
-pinned in your library, your Replay top songs and artists, and moving,
-removing, renaming and deleting playlist songs and playlists. That needs a
-**privileged developer token**, not the ordinary MusicKit one. Apple doesn't
-hand these out, it can change or close the private API at any time, and using
-it may go against Apple's terms. It's for your own account, at your own risk.
-Without a token, the app works like the regular build.
-
-Put the token in either place:
-
-```sh
-# Environment, when launching from a terminal
-export APPLEBUM_PRIVILEGED_TOKEN='eyJ...'
-
-# Or the app's config folder, which survives Finder launches
-mkdir -p "$HOME/Library/Application Support/xyz.vladik.applebum"
-printf '%s' 'eyJ...' > "$HOME/Library/Application Support/xyz.vladik.applebum/privileged-token"
-```
-
-Pins also need the signed-in user's `Media-User-Token` from the same browser
-request. The app asks MusicKit for one first; if the captured token is a web
-one, MusicKit's may not pair with it, so keep a copy as a fallback:
-
-```sh
-printf '%s' '0.AgJV...' > "$HOME/Library/Application Support/xyz.vladik.applebum/media-user-token"
-```
-
-`scripts/check-apple-token.sh` verifies both without printing them.
-
-
-## Lyrics
-
-Songs you uploaded to your library keep their own lyrics in the files Music.app
-stores under `~/Music/Music/Media.localized` (ID3 `USLT`, a `.lrc` beside the
-file, or a FLAC `LYRICS` comment). Applebum reads those first and they don't
-need anything else. In the hackers build, untimed words in a file give way
-to Apple's timed lyrics when Apple has them, since a file is matched by title
-and artist.
-
-## Skins
-
-Drop any `.wsz` or `.wmz` on the window to install and wear it. Find them at the
-[Winamp Skin Museum](https://skins.webamp.org) and the Internet Archive's
-[Windows Media Player Skins Collection](https://archive.org/details/windowsmediaplayerskinscollection).
-
-For the green alien head, **Headspace**, quit Applebum and run:
-
-```sh
-scripts/install-headspace.sh
-```
-
-It downloads the skin from the Internet Archive, checks it, and turns it on.
-The skin isn't in this repository: it's a classic Windows Media Player skin with
-no published license, so it's fetched on your own machine for your own use.
-
-## Handy things
-
-- **Player size:** View > Player Size, or Cmd+Option+= and Cmd+Option+-.
-- **Main window:** Cmd+Shift+M switches between it and the skin.
-- **A playlist waiting at launch:** with Applebum quit, add
-  `"startup_playlist": "Playlist name"` to
-  `~/Library/Application Support/xyz.vladik.applebum/settings.json`.
-- **Command line:** `Applebum.app/Contents/MacOS/Applebum play-search bonobo kiara`.
-  `--help` lists the rest.
+Releases are made with `scripts/release.sh`, which builds both, signs them
+with a Developer ID, notarizes them, and signs the checksums the updater
+verifies.
 
 ## Known limits
 
-- Top songs and artists come from Apple Music Replay, so they need the hackers
-  build and count this year only.
-- Playlist covers can't be changed, and in the regular build songs can only be
-  added to playlists, not moved or removed: Apple's public API doesn't allow it.
-- The first song after launch takes about 2-3 s, which Apple's player decides.
 - Only HomePods are offered for AirPlay. Apple TVs need a PIN, which isn't built.
 - AirPlay buffers, so visuals can run ahead of a HomePod's sound and pause can lag.
 - Apple offers no way to remove a song from your library, so taking back a heart
   clears the rating and leaves the song there.
+- Playlist covers can't be changed.
+- Replay counts by year, so top songs and artists have no shorter periods.
+- No podcasts, radio stations or playlist search: Apple's API for apps doesn't
+  serve them here yet.
 - Lossless playback is unconfirmed: MusicKit doesn't report what it's playing.
 - Spotify code from upstream is still in the tree, hidden. Only macOS is supported.
-- Skins run their own scripts inside the app's interpreter, as they always did.
-  Install ones you trust.
 
 ## Credits and license
 
-MIT, see [LICENSE](LICENSE). Built on Spotifast (MIT) by Carmine Paolino.
-AirPlay comes from [airplay2-sender-cpp](https://github.com/akustikrausch/airplay2-sender-cpp)
+MIT, see [LICENSE](LICENSE). Built on [Spotifast](https://github.com/crmne/spotifast)
+(MIT) by Carmine Paolino. AirPlay comes from
+[airplay2-sender-cpp](https://github.com/akustikrausch/airplay2-sender-cpp)
 (Apache-2.0), vendored in `third_party/` with its notices. MilkDrop is
 [projectM](https://github.com/projectM-visualizer/projectm) (LGPL-2.1), built
-into the app; since Applebum's whole source is here, you can rebuild it with
-a changed projectM. The app carries every bundled part's licence in
-`Applebum.app/Contents/Resources/Licenses`, written by
-`scripts/third-party-notices.py`.
-
-Releases are made with `scripts/release.sh`, which signs, notarizes and
-publishes both builds.
+into the app; since Applebum's whole source is here, you can rebuild it with a
+changed projectM. The private API approach follows
+[MusanovaKit](https://github.com/rryam/MusanovaKit). The app carries every
+bundled part's licence in `Applebum.app/Contents/Resources/Licenses`.
 
 Applebum is an independent project, not affiliated with or endorsed by Apple,
-Spotify, Microsoft or Winamp. Apple Music and HomePod are trademarks of Apple Inc.
+Spotify, Microsoft or Winamp. Apple Music, MusicKit and HomePod are trademarks
+of Apple Inc.

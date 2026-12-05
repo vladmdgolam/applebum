@@ -396,7 +396,7 @@ async fn are_loved(uris: &[String]) -> ApiResult<Vec<bool>> {
 
 fn track_from_player(song: &Value) -> Track {
     let id = text(song, "id");
-    let art = text(song, "art");
+    let art = loadable_cover(&id, text(song, "art")).unwrap_or_default();
     let artist = text(song, "artist");
     Track {
         uri: format!("spotify:track:{id}"),
@@ -699,6 +699,48 @@ fn text(value: &Value, key: &str) -> String {
     value[key].as_str().unwrap_or_default().to_owned()
 }
 
+/// Each song's cover as Apple's listings give it, by catalog and library ID.
+/// MusicKit names a library song's cover with a `musicKit://` address only
+/// Apple's own views can load, so the player bar looks here instead.
+static COVERS: std::sync::Mutex<Option<std::collections::HashMap<String, String>>> =
+    std::sync::Mutex::new(None);
+
+fn remember_cover(resource: &Value) {
+    let attributes = &resource["attributes"];
+    let Some(template) = attributes["artwork"]["url"].as_str() else {
+        return;
+    };
+    if !template.starts_with("http") {
+        return;
+    }
+    let url = template.replace("{w}", "640").replace("{h}", "640");
+    let mut covers = COVERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let covers = covers.get_or_insert_with(Default::default);
+    // Far more than anyone plays in a sitting; start over rather than grow.
+    if covers.len() > 20_000 {
+        covers.clear();
+    }
+    if let Some(id) = resource["id"].as_str() {
+        covers.insert(id.to_owned(), url.clone());
+    }
+    if let Some(catalog) = attributes["playParams"]["catalogId"].as_str() {
+        covers.insert(catalog.to_owned(), url);
+    }
+}
+
+/// The cover the player bar can load: MusicKit's when it is a web address,
+/// else the one Apple's listing gave for the song.
+fn loadable_cover(id: &str, from_player: String) -> Option<String> {
+    if from_player.starts_with("http") {
+        return Some(from_player);
+    }
+    COVERS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|covers| covers.get(id).cloned())
+}
+
 fn images(attributes: &Value) -> Vec<Image> {
     let Some(template) = attributes["artwork"]["url"].as_str() else {
         return Vec::new();
@@ -746,6 +788,7 @@ fn artist_refs(resource: &Value, name: &str) -> Vec<ArtistRef> {
 }
 
 fn track(resource: &Value) -> Track {
+    remember_cover(resource);
     let attributes = &resource["attributes"];
     // A library song plays as its catalog song when it has one; an upload
     // only exists under its library ID.
@@ -1488,6 +1531,7 @@ type LibraryIds = serde_json::Map<String, Value>;
 fn add_songs(found: &Value, songs: &mut PlaylistSongs) {
     let PlaylistSongs { ids, library_ids, resources } = songs;
     for song in found["data"].as_array().into_iter().flatten() {
+        remember_cover(song);
         resources.push(song.clone());
         let library = text(song, "id");
         match song["attributes"]["playParams"]["catalogId"].as_str() {
@@ -1930,6 +1974,7 @@ async fn warm_up(client: Client, startup_playlist: Option<String>) {
     let (wanted, known) = match (remembered, &startup_playlist) {
         (Some(queue), _) => {
             // MusicKit plays from what Apple sent last time, with no new request.
+            queue.songs.iter().for_each(remember_cover);
             let songs = c_string(&json!({"data": queue.songs}).to_string());
             call(|context, reply| unsafe { am_remember(songs.as_ptr(), context, reply) }).await;
             (
@@ -2269,7 +2314,7 @@ impl Client {
             }
             last_sent = Some(summary);
             sent_at = Instant::now();
-            let art = text(&state, "art");
+            let art = loadable_cover(&id, text(&state, "art"));
             let track = (!id.is_empty()).then(|| LocalTrack {
                 uri: format!("spotify:track:{id}"),
                 title: text(&state, "title"),
@@ -2278,8 +2323,8 @@ impl Client {
                     ..Default::default()
                 }],
                 album: text(&state, "album"),
-                art_url: (!art.is_empty()).then(|| art.clone()),
-                art_small_url: (!art.is_empty()).then_some(art),
+                art_url: art.clone(),
+                art_small_url: art,
                 duration_ms: state["durationMs"].as_u64().unwrap_or_default() as u32,
                 is_episode: false,
             });
@@ -2486,6 +2531,22 @@ fn start_route(shared: crate::eq::SharedEq, tap: Arc<crate::vis::AudioTap>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_library_songs_cover_comes_from_apples_listing() {
+        remember_cover(&json!({"id": "i.cover", "attributes": {
+            "artwork": {"url": "https://example.test/a/{w}x{h}bb.jpg"},
+            "playParams": {"catalogId": "990011"}
+        }}));
+        let listed = Some("https://example.test/a/640x640bb.jpg".to_owned());
+        assert_eq!(loadable_cover("i.cover", "musicKit://artwork/x".into()), listed);
+        assert_eq!(loadable_cover("990011", String::new()), listed);
+        assert_eq!(
+            loadable_cover("990011", "https://example.test/own.jpg".into()).as_deref(),
+            Some("https://example.test/own.jpg")
+        );
+        assert_eq!(loadable_cover("i.unknown", String::new()), None);
+    }
 
     #[test]
     fn a_move_counts_before_as_spotify_does() {
