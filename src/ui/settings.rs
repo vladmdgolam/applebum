@@ -1,5 +1,8 @@
 //! The Settings page.
 
+/// Applebum plays Apple Music; Spotify's settings stay out of sight.
+const APPLE: bool = crate::APPLE_UI;
+
 use egui::{Align, CornerRadius, Frame, Layout, Margin, Stroke, Vec2, vec2};
 
 use crate::api::models::pick_image;
@@ -505,7 +508,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         &soloist,
         &gettext(locale, "Playback lossless setup key download updates"),
     );
-    if soloist_keywords || section_matches(&needle, &soloist, &soloist_rows) {
+    // Soloist is Spotify's player; Apple Music plays through MusicKit.
+    if !APPLE && (soloist_keywords || section_matches(&needle, &soloist, &soloist_rows)) {
         any_visible = true;
         // A word only the section knows shows it whole.
         let rows_needle = if soloist_keywords {
@@ -580,7 +584,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         .when(!in_use && wanted.is_some()),
         RowText::new(sign_out.clone(), account.clone()),
     ];
-    if section_matches(&needle, &account, &account_rows) {
+    // MusicKit signs in with the Mac's Apple Account: there is no Client ID
+    // to register and nothing to sign out of here.
+    if !APPLE && section_matches(&needle, &account, &account_rows) {
         any_visible = true;
         section(ui, &palette, &account, |ui| {
             if row_matches(&needle, &format!("{sign_out} {account}"), "") {
@@ -739,7 +745,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             Some(gettext(locale, "Enable playback here")),
         ),
     };
-    let built_in = !app.settings.soloist_enabled;
+    // The librespot engine's settings mean nothing to Apple's player.
+    let built_in = !app.settings.soloist_enabled && !APPLE;
     let audio_processing = app.audio_processing_available();
     let visualizers = app.visualizers_available();
     let playback = if built_in {
@@ -751,11 +758,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let autoplay = gettext(locale, "Autoplay");
     let gapless = gettext(locale, "Gapless playback");
     let keep_playing = gettext(locale, "Keep music playing when the window closes");
-    let update_checks = gettext(locale, "Automatic update checks");
     let audio_cache = gettext(locale, "Audio cache");
     let apply_playback = gettext(locale, "Apply and restart playback");
     let apply_playback_note = gettext(locale, "Restart local playback to apply these settings.");
-    let download_updates = gettext(locale, "Download updates automatically");
     let show_in_dock = gettext(locale, "Show in Dock");
     let start_with_computer = gettext(locale, "Start with your computer");
     let start_choice = app.start_with_computer();
@@ -810,10 +815,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             .to_owned(),
         ),
         RowText::new(
-            update_checks.clone(),
-            gettext(locale, "Checks GitHub once a day. No personal data is sent."),
-        ),
-        RowText::new(
             gettext(locale, "Output buffer"),
             gettext(
                 locale,
@@ -827,13 +828,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         ),
         RowText::new(apply_playback.clone(), apply_playback_note.clone()).when(playback_dirty),
         RowText::new(gettext(locale, "Playback settings applied"), "").when(!playback_dirty),
-        RowText::new(
-            download_updates.clone(),
-            gettext(
-                locale,
-                "Downloads in the background. You choose when to restart.",
-            ),
-        ),
         RowText::new(
             gettext(locale, "MacBook notch widget"),
             gettext(
@@ -859,7 +853,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         .when(!cfg!(target_os = "macos")),
         RowText::new(start_with_computer.clone(), start_detail).when(start_available),
     ];
-    for index in [0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 14] {
+    for index in [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 12] {
         playback_rows[index].available &= built_in;
     }
     if section_matches(&needle, &playback, &playback_rows) {
@@ -999,7 +993,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             });
             // Applied by the app's next pass (App::sync_dock_icon).
             #[cfg(target_os = "macos")]
-            filtered_row(ui, &palette, &needle, &playback, &playback_rows[15], |ui| {
+            filtered_row(ui, &palette, &needle, &playback, &playback_rows[13], |ui| {
                 if widgets::switch(
                     ui,
                     &palette,
@@ -1029,7 +1023,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     &palette,
                     &needle,
                     &playback,
-                    &playback_rows[16],
+                    &playback_rows[14],
                     choices_width,
                     |ui| {
                         let mut choose = |ui: &mut egui::Ui, icon: TrayIcon, label: &str| {
@@ -1073,12 +1067,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     &palette,
                     &needle,
                     &playback,
-                    &playback_rows[17],
+                    &playback_rows[15],
                     start_choice,
                 );
             }
             #[cfg(target_os = "macos")]
-            filtered_row(ui, &palette, &needle, &playback, &playback_rows[13], |ui| {
+            filtered_row(ui, &palette, &needle, &playback, &playback_rows[11], |ui| {
                 if widgets::switch(
                     ui,
                     &palette,
@@ -1090,32 +1084,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     changed = true;
                 }
             });
-            filtered_row(ui, &palette, &needle, &playback, &playback_rows[7], |ui| {
-                if widgets::switch(
-                    ui,
-                    &palette,
-                    &update_checks,
-                    &mut app.settings.check_for_updates,
-                )
-                .changed()
-                {
-                    changed = true;
-                }
-            });
-            filtered_row(ui, &palette, &needle, &playback, &playback_rows[12], |ui| {
-                if widgets::switch(
-                    ui,
-                    &palette,
-                    &download_updates,
-                    &mut app.settings.download_updates_automatically,
-                )
-                .changed()
-                {
-                    changed = true;
-                }
-            });
             #[cfg(windows)]
-            filtered_row(ui, &palette, &needle, &playback, &playback_rows[8], |ui| {
+            filtered_row(ui, &palette, &needle, &playback, &playback_rows[7], |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let current = app.settings.audio_buffer_ms;
@@ -1151,7 +1121,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 &palette,
                 &needle,
                 &playback,
-                &playback_rows[14],
+                &playback_rows[12],
                 folder_controls_width,
                 |ui| {
                     // The control area lays out right-to-left: add the rightmost item first.
@@ -1177,7 +1147,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     }
                 },
             );
-            filtered_row(ui, &palette, &needle, &playback, &playback_rows[9], |ui| {
+            filtered_row(ui, &palette, &needle, &playback, &playback_rows[8], |ui| {
                 // The control area lays out right-to-left: add the rightmost item first.
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -1211,8 +1181,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ui.add_space(4.0);
             if built_in
                 && (playback_dirty
-                    || playback_rows[10].matches(&needle, &playback)
-                    || playback_rows[11].matches(&needle, &playback))
+                    || playback_rows[9].matches(&needle, &playback)
+                    || playback_rows[10].matches(&needle, &playback))
             {
                 ui.horizontal(|ui| {
                     if playback_dirty {
@@ -2419,7 +2389,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 locale,
                 "Sign-ins are saved in the system credential store when available.",
             ),
-        ),
+        )
+        .when(!APPLE),
     ];
     if section_matches(&needle, &storage, &storage_rows) {
         any_visible = true;
@@ -2479,11 +2450,64 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
     }
 
+    let updates = gettext(locale, "Updates");
+    let update_checks = gettext(locale, "Automatic update checks");
+    let update_automatically_label = gettext(locale, "Update automatically");
+    let update_rows = [
+        RowText::new(
+            update_checks.clone(),
+            gettext(
+                locale,
+                "Checks GitHub once a day. No personal data is sent.",
+            ),
+        ),
+        RowText::new(
+            update_automatically_label.clone(),
+            gettext(
+                locale,
+                "Downloads new releases in the background and installs them the next time Spotifast starts.",
+            ),
+        ),
+    ];
+    if section_matches(&needle, &updates, &update_rows) {
+        any_visible = true;
+        section(ui, &palette, &updates, |ui| {
+            filtered_row(ui, &palette, &needle, &updates, &update_rows[0], |ui| {
+                if widgets::switch(
+                    ui,
+                    &palette,
+                    &update_checks,
+                    &mut app.settings.check_for_updates,
+                )
+                .changed()
+                {
+                    changed = true;
+                }
+            });
+            filtered_row(ui, &palette, &needle, &updates, &update_rows[1], |ui| {
+                if widgets::switch(
+                    ui,
+                    &palette,
+                    &update_automatically_label,
+                    &mut app.settings.update_automatically,
+                )
+                .changed()
+                {
+                    changed = true;
+                }
+            });
+        });
+    }
+
     let about = gettext(locale, "About");
-    let built_with = gettext(
-        locale,
-        "Built with Rust, egui, and librespot. Not affiliated with Apple Music.",
-    );
+    let built_with = if APPLE {
+        "Built with Rust, egui, and MusicKit. Not affiliated with Apple.".into()
+    } else {
+        gettext(
+            locale,
+            "Built with Rust, egui, and librespot. Not affiliated with Apple Music.",
+        )
+    };
     let check_for_updates = gettext(locale, "Check for updates");
     let checking = gettext(locale, "Checking…");
     let keyboard_shortcuts = gettext(locale, "Keyboard shortcuts");
@@ -2559,9 +2583,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 }
             });
             ui.add_space(14.0);
-            if widgets::credit(ui, &palette, locale) {
-                app.actions
-                    .push(Action::OpenUrl(widgets::AUTHOR_URL.to_owned()));
+            if let Some(url) = widgets::credit(ui, &palette, locale) {
+                app.actions.push(Action::OpenUrl(url.to_owned()));
             }
         });
     }

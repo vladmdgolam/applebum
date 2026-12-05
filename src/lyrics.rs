@@ -591,7 +591,7 @@ pub fn clean_artist(artist: &str) -> String {
 }
 
 /// Lowercase, accents folded, punctuation gone, one space between words.
-fn normalize(text: &str) -> String {
+pub(crate) fn normalize(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut space = false;
     for c in text.chars() {
@@ -671,6 +671,101 @@ pub fn from_text(text: &str) -> Option<Lyrics> {
         synced: false,
         instrumental: false,
     })
+}
+
+// ---- TTML -----------------------------------------------------------------
+
+/// Lyrics from Apple Music's TTML, one line per `<p>`. Lines follow the
+/// timings Apple gives them; the syllable spans inside are joined into the
+/// line's text.
+pub fn from_ttml(ttml: &str) -> Option<Lyrics> {
+    let mut lines = Vec::new();
+    let mut rest = ttml;
+    while let Some(start) = rest.find("<p") {
+        let after = &rest[start + 2..];
+        let Some(open_end) = after.find('>') else {
+            break;
+        };
+        if after.as_bytes().get(open_end.wrapping_sub(1)) == Some(&b'/') {
+            rest = &after[open_end + 1..];
+            continue;
+        }
+        let tag = &after[..open_end];
+        let at_ms = attribute(tag, "begin").and_then(|value| timecode_ms(&value));
+        let inner_end = after[open_end + 1..]
+            .find("</p>")
+            .map(|end| open_end + 1 + end)
+            .unwrap_or(after.len());
+        let text = strip_tags(&after[open_end + 1..inner_end]);
+        rest = &after[inner_end..];
+        let text = collapse_spaces(&text);
+        if text.is_empty() || text == "\u{266a}" {
+            continue;
+        }
+        lines.push(Line { at_ms, text });
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let synced = lines.iter().all(|line| line.at_ms.is_some());
+    Some(Lyrics {
+        lines,
+        synced,
+        instrumental: false,
+    })
+}
+
+/// The value of `name="..."` in a tag's attributes.
+fn attribute(tag: &str, name: &str) -> Option<String> {
+    let start = tag.find(&format!(" {name}=\""))? + name.len() + 3;
+    let end = tag[start..].find('"')?;
+    Some(tag[start..start + end].to_string())
+}
+
+/// A TTML timecode, `HH:MM:SS.mmm`, `MM:SS.mmm` or bare seconds, in
+/// milliseconds.
+fn timecode_ms(value: &str) -> Option<u32> {
+    let parts: Vec<&str> = value.split(':').collect();
+    let (hours, minutes, seconds) = match parts.as_slice() {
+        [hours, minutes, seconds] => (
+            hours.parse::<u32>().ok()?,
+            minutes.parse::<u32>().ok()?,
+            *seconds,
+        ),
+        [minutes, seconds] => (0, minutes.parse::<u32>().ok()?, *seconds),
+        // Line-timed TTML writes just the seconds, as `1.672`.
+        [seconds] => (0, 0, *seconds),
+        _ => return None,
+    };
+    let seconds: f64 = seconds.replace(',', ".").parse().ok()?;
+    Some(((hours * 3600 + minutes * 60) as f64 * 1000.0 + seconds * 1000.0) as u32)
+}
+
+/// Everything outside angle brackets, with XML entities decoded.
+fn strip_tags(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut in_tag = false;
+    for ch in text.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => plain.push(ch),
+            _ => {}
+        }
+    }
+    decode_entities(&plain)
+}
+
+fn decode_entities(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+fn collapse_spaces(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 // ---- LRC ------------------------------------------------------------------
@@ -1055,6 +1150,29 @@ mod tests {
         assert_eq!(lines[0].text, "Early");
         assert_eq!(lines[2].text, "Twice");
         assert_eq!(lines[3].text, "Twice");
+    }
+
+    #[test]
+    fn ttml_lines_split_on_paragraphs_and_keep_their_timings() {
+        let ttml = r#"<tt xmlns="http://www.w3.org/ns/ttml"><body><div itunes:songPart="Verse">
+            <p begin="00:12.500" end="00:15.000"><span begin="00:12.500" end="00:13.000">Hello</span> <span begin="00:13.000" end="00:15.000">world</span></p>
+            <p begin="1:02.250" end="1:05.000"><span>Rock &amp; roll</span></p>
+            </div></body></tt>"#;
+        let lyrics = from_ttml(ttml).unwrap();
+        assert!(lyrics.synced);
+        assert_eq!(lyrics.lines.len(), 2);
+        assert_eq!(lyrics.lines[0].at_ms, Some(12_500));
+        assert_eq!(lyrics.lines[0].text, "Hello world");
+        assert_eq!(lyrics.lines[1].at_ms, Some(62_250));
+        assert_eq!(lyrics.lines[1].text, "Rock & roll");
+    }
+
+    #[test]
+    fn ttml_without_timings_is_plain_and_empty_ttml_is_none() {
+        let lyrics = from_ttml("<p>First line</p><p>Second line</p>").unwrap();
+        assert!(!lyrics.synced);
+        assert_eq!(lyrics.lines[1].text, "Second line");
+        assert!(from_ttml("<tt><body></body></tt>").is_none());
     }
 
     #[test]

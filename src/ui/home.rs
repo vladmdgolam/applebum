@@ -7,7 +7,7 @@ use egui::{CornerRadius, Rect, Sense, Vec2, pos2, vec2};
 use crate::api::models::{Album, Episode, PlayableItem, Playlist, Show, pick_image};
 use crate::app::App;
 use crate::i18n::gettext;
-use crate::model::{Action, Loadable, Page, RowContext, TopPeriod};
+use crate::model::{Action, Loadable, Page, PinnedItem, RowContext, TopPeriod};
 use crate::theme::{self, Icon};
 
 use super::widgets::{self, TrackRow};
@@ -45,6 +45,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(12.0);
     quick_access(app, ui);
     ui.add_space(16.0);
+    pinned_shelf(app, ui);
 
     if app.settings.home.made_for_you.visible {
         made_for_you(app, ui);
@@ -52,7 +53,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
     new_releases(app, ui);
     recently_played(app, ui);
-    podcasts(app, ui);
+    if !crate::APPLE_UI {
+        podcasts(app, ui);
+    }
     top_artists(app, ui);
     top_tracks(app, ui);
     if app.settings.home.recommendations.visible {
@@ -87,7 +90,7 @@ fn quick_access_tiles(app: &App) -> Vec<Tile> {
     let collection = app
         .user
         .as_ref()
-        .map(|user| format!("spotify:user:{}:collection", user.id));
+        .map(|user| crate::link::liked_songs_uri(&user.id));
     let liked_tile = || Tile {
         image: None,
         name: gettext(app.locale, "Library Songs").into_owned(),
@@ -321,6 +324,146 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui) {
                 }
             }
         });
+    }
+}
+
+/// The items pinned in Apple Music's library, when the privileged endpoint is
+/// available. Empty and hidden otherwise.
+fn pinned_shelf(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    let items = app.home.pinned.get().cloned().unwrap_or_default();
+    let loading = matches!(app.home.pinned, Loadable::Loading);
+    if items.is_empty() && !loading {
+        return;
+    }
+    widgets::shelf(
+        ui,
+        &palette,
+        "pinned",
+        &gettext(app.locale, "Pinned"),
+        |ui| {
+            if items.is_empty() {
+                widgets::skeleton_cards(ui, &palette, app.locale, 5, false);
+                return;
+            }
+            for item in &items {
+                pinned_card(app, ui, item);
+            }
+        },
+    );
+}
+
+fn pinned_card(app: &mut App, ui: &mut egui::Ui, item: &PinnedItem) {
+    let palette = app.palette;
+    let card_art = app.art_px(widgets::CARD_ART);
+    let (images, title, subtitle, page, uri, circular) = match item {
+        PinnedItem::Track(track) => {
+            let artists = crate::api::models::join_names(
+                track.artists.iter().map(|artist| artist.name.as_str()),
+            );
+            (
+                track
+                    .album
+                    .as_ref()
+                    .map(|album| album.images.as_slice())
+                    .unwrap_or_default(),
+                track.name.clone(),
+                if artists.is_empty() {
+                    gettext(app.locale, "Song").into_owned()
+                } else {
+                    artists
+                },
+                None,
+                Some(track.uri.clone()),
+                false,
+            )
+        }
+        PinnedItem::Album(album) => {
+            let artists = crate::api::models::join_names(
+                album.artists.iter().map(|artist| artist.name.as_str()),
+            );
+            (
+                album.images.as_slice(),
+                album.name.clone(),
+                if artists.is_empty() {
+                    gettext(app.locale, "Album").into_owned()
+                } else {
+                    format!("{} • {artists}", gettext(app.locale, "Album"))
+                },
+                Some(Page::Album(album.id.clone())),
+                Some(album.uri.clone()),
+                false,
+            )
+        }
+        PinnedItem::Playlist(playlist) => (
+            playlist.images.as_slice(),
+            playlist.name.clone(),
+            gettext(app.locale, "Playlist").into_owned(),
+            Some(Page::Playlist(playlist.id.clone())),
+            Some(playlist.uri.clone()),
+            false,
+        ),
+        PinnedItem::Artist(artist) => (
+            artist.images.as_slice(),
+            artist.name.clone(),
+            gettext(app.locale, "Artist").into_owned(),
+            Some(Page::Artist(artist.id.clone())),
+            Some(artist.uri.clone()),
+            true,
+        ),
+    };
+    let context_here = uri
+        .as_deref()
+        .is_some_and(|uri| app.playing_context_uri().as_deref() == Some(uri));
+    let playing_here = context_here && app.believed_playing();
+    let cover = if circular {
+        widgets::CardCover::portrait(playing_here)
+    } else {
+        widgets::CardCover::square(playing_here)
+    };
+    let card = widgets::card(
+        ui,
+        app,
+        pick_image(images, card_art),
+        &title,
+        &subtitle,
+        cover,
+    );
+    let play = |app: &mut App| match &uri {
+        Some(_) if context_here => app.actions.push(Action::TogglePlay),
+        Some(uri) => app.actions.push(Action::PlayContext {
+            uri: uri.clone(),
+            offset_uri: None,
+            offset_index: None,
+        }),
+        None => {}
+    };
+    if card.play {
+        play(app);
+    }
+    if card.clicked {
+        match page {
+            Some(page) => app.actions.push(Action::Open(page)),
+            None => {
+                if let Some(uri) = &uri {
+                    app.actions.push(Action::PlayUris {
+                        uris: vec![uri.clone()],
+                        index: 0,
+                    });
+                }
+            }
+        }
+    }
+    if let Some(uri) = &uri {
+        egui::Popup::context_menu(&card.response)
+            .id(ui.make_persistent_id(("home-pinned-menu", uri)))
+            .frame(widgets::menu_frame(&palette))
+            .show(|ui| match item {
+                PinnedItem::Track(track) => {
+                    widgets::item_menu(ui, app, &PlayableItem::Track(track.clone()), None, None)
+                }
+                _ => widgets::context_menu_items(ui, app, uri, &title, None),
+            });
     }
 }
 
@@ -911,16 +1054,26 @@ fn top_tracks(app: &mut App, ui: &mut egui::Ui) {
     }
     ui.add_space(4.0);
 
-    let labels: Vec<_> = TopPeriod::ALL
-        .iter()
-        .map(|p| (*p, p.label(app.locale)))
-        .collect();
-    let options: Vec<(TopPeriod, &str)> = labels
-        .iter()
-        .map(|(period, label)| (*period, label.as_ref()))
-        .collect();
-    if let Some(period) = widgets::chips(ui, &palette, &options, app.home.top_period) {
-        app.actions.push(Action::SetTopPeriod(period));
+    // Apple Music Replay counts by year only, so there is no period to pick.
+    if crate::APPLE_UI {
+        theme::text(
+            ui,
+            gettext(app.locale, "This year, from Apple Music Replay"),
+            theme::regular(13.5),
+            palette.secondary,
+        );
+    } else {
+        let labels: Vec<_> = TopPeriod::ALL
+            .iter()
+            .map(|p| (*p, p.label(app.locale)))
+            .collect();
+        let options: Vec<(TopPeriod, &str)> = labels
+            .iter()
+            .map(|(period, label)| (*period, label.as_ref()))
+            .collect();
+        if let Some(period) = widgets::chips(ui, &palette, &options, app.home.top_period) {
+            app.actions.push(Action::SetTopPeriod(period));
+        }
     }
     ui.add_space(8.0);
 

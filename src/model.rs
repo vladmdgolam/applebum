@@ -9,6 +9,27 @@ use crate::api::models::*;
 /// One table row: the playable, when it was added, who added it.
 pub type TableItem = (PlayableItem, Option<String>, Option<String>);
 
+/// An item pinned in Apple Music's library, as its pin shelf lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PinnedItem {
+    Track(Track),
+    Album(Album),
+    Playlist(Playlist),
+    Artist(Artist),
+}
+
+impl PinnedItem {
+    /// The resource's URI, which the views and player route on.
+    pub fn uri(&self) -> &str {
+        match self {
+            Self::Track(track) => &track.uri,
+            Self::Album(album) => &album.uri,
+            Self::Playlist(playlist) => &playlist.uri,
+            Self::Artist(artist) => &artist.uri,
+        }
+    }
+}
+
 /// Cached track-table rows for one page.
 ///
 /// Lives on the app, not in egui temp data, so it dies with page eviction,
@@ -674,6 +695,9 @@ impl TopPeriod {
 #[derive(Default)]
 pub struct HomeData {
     pub recently_played: Loadable<Vec<PlayHistory>>,
+    /// The items pinned in Apple Music's library. Empty when the privileged
+    /// endpoint is unavailable.
+    pub pinned: Loadable<Vec<PinnedItem>>,
     pub top_artists: Loadable<Vec<Artist>>,
     /// Active period selected for top songs.
     pub top_period: TopPeriod,
@@ -851,6 +875,10 @@ pub struct PlaylistPage {
     pub tail_checked: bool,
     /// Whether this generation's disk cache read has finished.
     pub cache_checked: bool,
+    /// The generation whose disk cache read was asked for. Pages are made
+    /// sure of on every frame, so one read per generation keeps a page whose
+    /// songs never arrive from reading the disk, and logging, each frame.
+    pub cache_requested: Option<u64>,
     /// The Spotify offset through which this snapshot is saved on disk.
     pub cache_saved_through: Option<u32>,
     pub cache_saved_total: Option<u32>,
@@ -1246,6 +1274,14 @@ pub enum Action {
         items: Vec<PlayableItem>,
         position: Option<u32>,
     },
+    /// Done in the heart's checklist, for all its playlists at once: `item`
+    /// goes into each of `add` (id and name) and out of each of `remove`.
+    /// Playlists that may hold it already ask in turn, one after another.
+    UpdatePlaylists {
+        item: Box<PlayableItem>,
+        add: Vec<(String, String)>,
+        remove: Vec<String>,
+    },
     RemoveFromPlaylist {
         playlist_id: String,
         uris: Vec<String>,
@@ -1431,6 +1467,15 @@ pub enum Action {
     SetSkinZoom(f32),
     /// Show or hide the lyrics strip under a Windows Media Player skin.
     ToggleSkinLyrics,
+    /// Lyrics instead of the playlist in a skin's playlist drawer.
+    ToggleSkinLyricsDrawer,
+    /// Lyrics instead of the equalizer in a skin's equalizer drawer.
+    ToggleSkinLyricsEq,
+    /// What a skin's screen shows: the visualiser's bars or wave, MilkDrop,
+    /// or nothing.
+    SetSkinScreen(crate::settings::VisMode, bool),
+    /// A skin's next or previous visualisation: bars, wave, MilkDrop, nothing.
+    CycleSkinScreen(i32),
     ToggleWinampOnTop,
     SetWinampTaskbar(bool),
     /// Windows: draw Spotifast's own title bar instead of the standard one.

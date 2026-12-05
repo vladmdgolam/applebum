@@ -60,10 +60,15 @@ pub mod soloist;
 pub mod sonos;
 mod storage;
 pub mod system_fonts;
+pub mod terminate;
 pub mod theme;
 pub mod thumbbar;
 pub mod ui;
 pub mod updates;
+
+/// Whether the interface shows Apple Music's screens in place of Spotify's.
+/// Tests keep Spotify's, which most of them were written against.
+pub const APPLE_UI: bool = cfg!(all(feature = "apple-music", not(test)));
 pub mod util;
 pub mod vis;
 pub mod winamp;

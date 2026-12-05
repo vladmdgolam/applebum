@@ -31,11 +31,20 @@ type Reply = extern "C" fn(*mut c_void, i32, *const u8, usize);
 unsafe extern "C" {
     fn am_authorize(context: *mut c_void, reply: Reply);
     fn am_request(path: *const c_char, context: *mut c_void, reply: Reply);
+    fn am_privileged_available() -> i32;
+    fn am_privileged_request(path: *const c_char, context: *mut c_void, reply: Reply);
     fn am_load(json: *const c_char, context: *mut c_void, reply: Reply);
     fn am_control(operation: i32, value: f64);
     fn am_stop();
     fn am_skip(count: i32);
     fn am_state(context: *mut c_void, reply: Reply);
+    fn am_privileged_send(
+        method: *const c_char,
+        path: *const c_char,
+        body: *const c_char,
+        context: *mut c_void,
+        reply: Reply,
+    );
     fn am_send(
         method: *const c_char,
         path: *const c_char,
@@ -57,8 +66,10 @@ unsafe extern "C" {
     fn am_airplay_volume(session: *mut c_void, percent: f64);
     fn am_airplay_stop(session: *mut c_void);
     fn am_requeue(json: *const c_char, context: *mut c_void, reply: Reply);
+    fn am_remember(json: *const c_char, context: *mut c_void, reply: Reply);
     fn am_enqueue(id: *const c_char, context: *mut c_void, reply: Reply);
     fn am_queue(context: *mut c_void, reply: Reply);
+    fn am_queue_clear();
 }
 
 extern "C" fn on_reply(context: *mut c_void, status: i32, data: *const u8, length: usize) {
@@ -102,11 +113,216 @@ async fn get(path: &str) -> ApiResult<Value> {
     }
 }
 
+/// Whether the owner configured a privileged developer token, which Apple's
+/// private endpoints (lyrics, library pins) need.
+///
+/// Only builds with the `private-api` feature (the hackers release) use it;
+/// the regular release keeps to Apple's public MusicKit API.
+fn privileged_available() -> bool {
+    cfg!(feature = "private-api") && unsafe { am_privileged_available() == 1 }
+}
+
+/// What a change Apple's public API won't make says in the regular release.
+fn needs_private_api() -> ApiError {
+    ApiError::Status {
+        status: 403,
+        message: if cfg!(feature = "private-api") {
+            "Apple only allows this through its private API, which needs a privileged token. See the README.".into()
+        } else {
+            "Apple's public API doesn't allow this. Applebum's hackers build can do it.".into()
+        },
+    }
+}
+
+/// A GET against Apple's private amp-api, with the privileged developer token
+/// and the signed-in user token attached. `{storefront}` is the user's country.
+async fn privileged_get(path: &str) -> ApiResult<Value> {
+    let path = c_string(path);
+    let (status, body) =
+        call(|context, reply| unsafe { am_privileged_request(path.as_ptr(), context, reply) })
+            .await;
+    if (200..300).contains(&status) {
+        serde_json::from_slice(&body).map_err(|error| ApiError::Decode(error.to_string()))
+    } else {
+        Err(ApiError::Status {
+            status: status.max(0) as u16,
+            message: format!(
+                "Apple Music returned {status}: {}",
+                String::from_utf8_lossy(&body)
+            ),
+        })
+    }
+}
+
+/// Apple's private lyrics for a catalog song, in TTML, as lines the panel can
+/// follow. `None` when there is no privileged token or Apple has no lyrics.
+pub async fn privileged_lyrics(uri: &str) -> Option<crate::lyrics::Lyrics> {
+    let id = uri.strip_prefix("spotify:track:")?;
+    if !id.chars().all(|c| c.is_ascii_digit()) || !privileged_available() {
+        return None;
+    }
+    let found = match privileged_get(&format!(
+        "/v1/catalog/{{storefront}}/songs/{id}/syllable-lyrics"
+    ))
+    .await
+    {
+        Ok(found) => found,
+        // Plenty of songs carry no lyrics; that is not worth a warning.
+        Err(ApiError::Status { status: 404, .. }) => {
+            log::debug!("apple: no lyrics for {id} (HTTP 404)");
+            return None;
+        }
+        Err(error) => {
+            log::warn!("apple: privileged lyrics unavailable: {error}");
+            return None;
+        }
+    };
+    let ttml = found["data"].get(0)?["attributes"]["ttml"].as_str()?;
+    let lyrics = crate::lyrics::from_ttml(ttml);
+    if let Some(lyrics) = &lyrics {
+        log::debug!("apple: {} lyric lines from Apple Music", lyrics.lines.len());
+    }
+    lyrics
+}
+
+/// The items pinned in the user's library, in Apple's pin order.
+async fn pinned_items() -> ApiResult<Vec<crate::model::PinnedItem>> {
+    if !privileged_available() {
+        log::debug!("apple: no privileged developer token, so nothing is pinned to show");
+        return Ok(Vec::new());
+    }
+    let found = privileged_get(
+        "/v1/me/library/pins?limit=50&art%5Burl%5D=f&format%5Bresources%5D=map&meta=libraryPin&l=en-GB&include%5Blibrary-songs%5D=albums,artists&include%5Blibrary-artists%5D=catalog",
+    )
+    .await
+    .inspect_err(|error| log::warn!("apple: library pins unavailable: {error}"))?;
+    let items = pinned_from(&found);
+    log::info!("apple: {} pinned items", items.len());
+    Ok(items)
+}
+
+fn pinned_from(found: &Value) -> Vec<crate::model::PinnedItem> {
+    use crate::model::PinnedItem;
+    let resources = &found["resources"];
+    let mut items = Vec::new();
+    for reference in found["data"].as_array().into_iter().flatten() {
+        let id = text(reference, "id");
+        let map = match reference["type"].as_str() {
+            Some("library-songs") => "library-songs",
+            Some("library-albums") => "library-albums",
+            Some("library-playlists") => "library-playlists",
+            Some("library-artists") => "library-artists",
+            _ => continue,
+        };
+        let Some(resource) = resources.get(map).and_then(|list| list.get(id.as_str())) else {
+            continue;
+        };
+        items.push(match map {
+            "library-songs" => PinnedItem::Track(track(resource)),
+            "library-albums" => PinnedItem::Album(album(resource)),
+            "library-playlists" => PinnedItem::Playlist(playlist(resource)),
+            _ => PinnedItem::Artist(artist(resource)),
+        });
+    }
+    items
+}
+
+/// A change that answers with what it made, such as a new playlist.
+async fn send_for(method: &str, path: &str, body: &str) -> ApiResult<Value> {
+    let (method, path, body) = (c_string(method), c_string(path), c_string(body));
+    let (status, reply) = call(|context, reply| unsafe {
+        am_send(method.as_ptr(), path.as_ptr(), body.as_ptr(), context, reply)
+    })
+    .await;
+    if (200..300).contains(&status) {
+        Ok(serde_json::from_slice(&reply).unwrap_or(Value::Null))
+    } else {
+        Err(ApiError::Status {
+            status: status.max(0) as u16,
+            message: format!(
+                "Apple Music returned {status}: {}",
+                String::from_utf8_lossy(&reply)
+            ),
+        })
+    }
+}
+
+async fn create_playlist(name: &str, description: &str) -> ApiResult<Playlist> {
+    let mut attributes = json!({ "name": name });
+    if !description.is_empty() {
+        attributes["description"] = json!(description);
+    }
+    let found = send_for(
+        "POST",
+        "/v1/me/library/playlists",
+        &json!({ "attributes": attributes }).to_string(),
+    )
+    .await?;
+    log::info!("apple: made the playlist {name}");
+    found["data"]
+        .get(0)
+        .map(playlist)
+        .ok_or_else(|| ApiError::Decode("Apple didn't say which playlist it made".into()))
+}
+
+/// Renames a playlist or changes its description, as the Music app's editor
+/// does, through the private API.
+async fn update_playlist(id: &str, name: Option<&str>, description: Option<&str>) -> ApiResult<()> {
+    let mut attributes = json!({});
+    if let Some(name) = name {
+        attributes["name"] = json!(name);
+    }
+    if let Some(description) = description {
+        attributes["description"] = json!(description);
+    }
+    privileged_send(
+        "PATCH",
+        &format!("/v1/me/library/playlists/{id}"),
+        &json!({ "attributes": attributes }).to_string(),
+    )
+    .await
+}
+
+/// Deletes one of the user's playlists, or adds someone else's to the library.
+async fn keep_playlist(id: &str, follow: bool) -> ApiResult<()> {
+    if follow {
+        send("POST", &format!("/v1/me/library?ids%5Bplaylists%5D={id}"), "").await
+    } else {
+        privileged_send("DELETE", &format!("/v1/me/library/playlists/{id}"), "").await?;
+        log::info!("apple: deleted the playlist {id}");
+        Ok(())
+    }
+}
+
 /// A change to the user's account: POST, PUT or DELETE.
 async fn send(method: &str, path: &str, body: &str) -> ApiResult<()> {
     let (method, path, body) = (c_string(method), c_string(path), c_string(body));
     let (status, reply) = call(|context, reply| unsafe {
         am_send(method.as_ptr(), path.as_ptr(), body.as_ptr(), context, reply)
+    })
+    .await;
+    if (200..300).contains(&status) {
+        Ok(())
+    } else {
+        Err(ApiError::Status {
+            status: status.max(0) as u16,
+            message: format!(
+                "Apple Music returned {status}: {}",
+                String::from_utf8_lossy(&reply)
+            ),
+        })
+    }
+}
+
+/// A change only Apple's private API makes, such as reordering a playlist.
+/// Without a privileged token the public API is asked, and says no.
+async fn privileged_send(method: &str, path: &str, body: &str) -> ApiResult<()> {
+    if !privileged_available() {
+        return Err(needs_private_api());
+    }
+    let (method, path, body) = (c_string(method), c_string(path), c_string(body));
+    let (status, reply) = call(|context, reply| unsafe {
+        am_privileged_send(method.as_ptr(), path.as_ptr(), body.as_ptr(), context, reply)
     })
     .await;
     if (200..300).contains(&status) {
@@ -181,7 +397,7 @@ async fn are_loved(uris: &[String]) -> ApiResult<Vec<bool>> {
 
 fn track_from_player(song: &Value) -> Track {
     let id = text(song, "id");
-    let art = text(song, "art");
+    let art = loadable_cover(&id, text(song, "art")).unwrap_or_default();
     let artist = text(song, "artist");
     Track {
         uri: format!("spotify:track:{id}"),
@@ -484,6 +700,48 @@ fn text(value: &Value, key: &str) -> String {
     value[key].as_str().unwrap_or_default().to_owned()
 }
 
+/// Each song's cover as Apple's listings give it, by catalog and library ID.
+/// MusicKit names a library song's cover with a `musicKit://` address only
+/// Apple's own views can load, so the player bar looks here instead.
+static COVERS: std::sync::Mutex<Option<std::collections::HashMap<String, String>>> =
+    std::sync::Mutex::new(None);
+
+fn remember_cover(resource: &Value) {
+    let attributes = &resource["attributes"];
+    let Some(template) = attributes["artwork"]["url"].as_str() else {
+        return;
+    };
+    if !template.starts_with("http") {
+        return;
+    }
+    let url = template.replace("{w}", "640").replace("{h}", "640");
+    let mut covers = COVERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let covers = covers.get_or_insert_with(Default::default);
+    // Far more than anyone plays in a sitting; start over rather than grow.
+    if covers.len() > 20_000 {
+        covers.clear();
+    }
+    if let Some(id) = resource["id"].as_str() {
+        covers.insert(id.to_owned(), url.clone());
+    }
+    if let Some(catalog) = attributes["playParams"]["catalogId"].as_str() {
+        covers.insert(catalog.to_owned(), url);
+    }
+}
+
+/// The cover the player bar can load: MusicKit's when it is a web address,
+/// else the one Apple's listing gave for the song.
+fn loadable_cover(id: &str, from_player: String) -> Option<String> {
+    if from_player.starts_with("http") {
+        return Some(from_player);
+    }
+    COVERS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|covers| covers.get(id).cloned())
+}
+
 fn images(attributes: &Value) -> Vec<Image> {
     let Some(template) = attributes["artwork"]["url"].as_str() else {
         return Vec::new();
@@ -531,6 +789,7 @@ fn artist_refs(resource: &Value, name: &str) -> Vec<ArtistRef> {
 }
 
 fn track(resource: &Value) -> Track {
+    remember_cover(resource);
     let attributes = &resource["attributes"];
     // A library song plays as its catalog song when it has one; an upload
     // only exists under its library ID.
@@ -663,6 +922,7 @@ fn listed<T>(found: &Value, offset: u32, map: impl Fn(&Value) -> T) -> Page<T> {
 
 fn playlist(resource: &Value) -> Playlist {
     let id = text(resource, "id");
+    let id_is_catalog = id.starts_with("pl.");
     let attributes = &resource["attributes"];
     Playlist {
         uri: format!("spotify:playlist:{id}"),
@@ -670,13 +930,138 @@ fn playlist(resource: &Value) -> Playlist {
         name: text(attributes, "name"),
         description: attributes["description"]["standard"].as_str().map(str::to_owned),
         images: images(attributes),
-        owner: Owner {
-            id: Some(DEVICE_ID.to_owned()),
-            display_name: Some("You".to_owned()),
-            ..Default::default()
+        // Changes whenever the playlist does, so the cached rows can be
+        // trusted. Apple's version hash follows every edit; the date is
+        // there when the hash isn't.
+        snapshot_id: attributes["playParams"]["versionHash"]
+            .as_str()
+            .or_else(|| attributes["lastModifiedDate"].as_str())
+            .map(str::to_owned),
+        // Apple's mixes and other people's playlists aren't the user's to edit.
+        owner: if id_is_catalog {
+            Owner {
+                id: Some("apple-music".to_owned()),
+                display_name: attributes["curatorName"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| Some("Apple Music".to_owned())),
+                ..Default::default()
+            }
+        } else {
+            Owner {
+                id: Some(DEVICE_ID.to_owned()),
+                display_name: Some("You".to_owned()),
+                ..Default::default()
+            }
         },
         ..Default::default()
     }
+}
+
+/// Where a playlist lives: Apple's own and other people's (`pl.`) in the
+/// catalog, the user's (`p.`) in the library.
+fn playlist_path(id: &str) -> String {
+    if id.starts_with("pl.") {
+        format!("/v1/catalog/{{storefront}}/playlists/{id}")
+    } else {
+        format!("/v1/me/library/playlists/{id}")
+    }
+}
+
+// MARK: Home shelves
+
+/// Apple's personal recommendations, in the groups Apple Music's Home shows.
+async fn recommendation_groups() -> ApiResult<Vec<Value>> {
+    let found = or_empty(get("/v1/me/recommendations?limit=20").await)?;
+    Ok(found["data"].as_array().cloned().unwrap_or_default())
+}
+
+fn group_contents(group: &Value) -> &[Value] {
+    group["relationships"]["contents"]["data"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+
+/// The personal mixes (New Music, Favourites, Chill...), whose IDs Apple
+/// starts with `pl.pm-`.
+fn made_for_you_in(groups: &[Value]) -> Vec<Playlist> {
+    groups
+        .iter()
+        .flat_map(group_contents)
+        .filter(|item| text(item, "id").starts_with("pl.pm-"))
+        .map(playlist)
+        .collect()
+}
+
+/// The album shelf Apple titles New Releases for You, or else the first
+/// shelf of nothing but albums.
+fn new_releases_in(groups: &[Value]) -> Vec<Album> {
+    let albums_only = |group: &&Value| {
+        group["attributes"]["resourceTypes"] == json!(["albums"])
+            && group["attributes"]["kind"] == "music-recommendations"
+    };
+    let titled = groups.iter().filter(albums_only).find(|group| {
+        group["attributes"]["title"]["stringForDisplay"]
+            .as_str()
+            .is_some_and(|title| title.to_lowercase().contains("new"))
+    });
+    titled
+        .or_else(|| groups.iter().find(albums_only))
+        .map(|group| group_contents(group).iter().map(album).collect())
+        .unwrap_or_default()
+}
+
+/// Songs Apple picked for the listener: its New Music mix, else Discovery,
+/// else the first personal mix.
+async fn recommended_songs() -> ApiResult<Vec<Track>> {
+    let mixes = made_for_you_in(&recommendation_groups().await?);
+    let named = |word: &str| {
+        mixes
+            .iter()
+            .find(|mix| mix.name.to_lowercase().contains(word))
+    };
+    let Some(mix) = named("new music").or_else(|| named("discovery")).or(mixes.first()) else {
+        return Ok(Vec::new());
+    };
+    let found = or_empty(get(&format!("{}/tracks?limit=30", playlist_path(&mix.id))).await)?;
+    Ok(songs_in(&found["data"]))
+}
+
+/// This year's Apple Music Replay, which needs the privileged token. Apple
+/// keeps it by year only, so every period gets the year.
+async fn replay(view: &str) -> ApiResult<Vec<Value>> {
+    if !privileged_available() {
+        return Ok(Vec::new());
+    }
+    let found = privileged_get(&format!(
+        "/v1/me/music-summaries?filter%5Byear%5D=latest&views={view}&include%5Bsong-period-summaries%5D=song&include%5Bartist-period-summaries%5D=artist"
+    ))
+    .await?;
+    Ok(found["data"][0]["views"][view]["data"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default())
+}
+
+async fn top_songs() -> ApiResult<Vec<Track>> {
+    Ok(replay("top-songs")
+        .await?
+        .iter()
+        .filter_map(|summary| summary["relationships"]["song"]["data"].get(0))
+        .filter(|song| song["attributes"].is_object())
+        .map(track)
+        .collect())
+}
+
+async fn top_artists() -> ApiResult<Vec<Artist>> {
+    Ok(replay("top-artists")
+        .await?
+        .iter()
+        .filter_map(|summary| summary["relationships"]["artist"]["data"].get(0))
+        .filter(|found| found["attributes"].is_object())
+        .map(artist)
+        .collect())
 }
 
 fn is_missing(error: &ApiError) -> bool {
@@ -694,7 +1079,8 @@ fn or_empty(found: ApiResult<Value>) -> ApiResult<Value> {
 async fn playlist_tracks(id: &str, offset: u32) -> ApiResult<Page<Track>> {
     let found = or_empty(
         get(&format!(
-            "/v1/me/library/playlists/{id}/tracks?limit=100&offset={offset}"
+            "{}/tracks?limit=100&offset={offset}",
+            playlist_path(id)
         ))
         .await,
     )?;
@@ -777,6 +1163,7 @@ fn account() -> User {
 pub async fn dispatch(request: &ApiRequest) -> Option<ApiResponse> {
     Some(match request {
         ApiRequest::Me => ApiResponse::Me(Ok(account())),
+        ApiRequest::Pinned => ApiResponse::Pinned(pinned_items().await),
         ApiRequest::Devices => ApiResponse::Devices(speakers().await),
         ApiRequest::Transfer { device_id, .. } => ApiResponse::Transferred {
             device_id: device_id.clone(),
@@ -827,7 +1214,7 @@ pub async fn dispatch(request: &ApiRequest) -> Option<ApiResponse> {
         ApiRequest::Playlist { id, generation } => ApiResponse::Playlist {
             id: id.clone(),
             generation: *generation,
-            result: get(&format!("/v1/me/library/playlists/{id}")).await.and_then(|found| {
+            result: get(&playlist_path(id)).await.and_then(|found| {
                 found["data"]
                     .get(0)
                     .map(playlist)
@@ -919,6 +1306,102 @@ pub async fn dispatch(request: &ApiRequest) -> Option<ApiResponse> {
                     .collect(),
                 ..Default::default()
             }),
+        },
+        ApiRequest::ReorderPlaylist {
+            playlist_id,
+            range_start,
+            insert_before,
+            ..
+        } => ApiResponse::PlaylistItemsChanged {
+            id: playlist_id.clone(),
+            message: String::new(),
+            result: reorder_playlist(playlist_id, *range_start, *insert_before).await,
+        },
+        ApiRequest::RemoveFromPlaylist {
+            playlist_id, uris, ..
+        } => ApiResponse::PlaylistItemsChanged {
+            id: playlist_id.clone(),
+            message: "Removed from playlist".to_owned(),
+            result: remove_from_playlist(playlist_id, uris).await,
+        },
+        ApiRequest::AddToPlaylist {
+            playlist_id,
+            playlist_name,
+            uris,
+            position,
+        } => ApiResponse::PlaylistItemsChanged {
+            id: playlist_id.clone(),
+            message: format!("Added to {playlist_name}"),
+            result: add_to_playlist(playlist_id, uris, *position).await,
+        },
+        ApiRequest::RecentContexts => ApiResponse::RecentContexts(recent_contexts().await),
+        ApiRequest::CreatePlaylist { name, description, .. } => {
+            ApiResponse::PlaylistCreated(create_playlist(name, description).await)
+        }
+        ApiRequest::UpdatePlaylist {
+            id,
+            name,
+            description,
+            ..
+        } => ApiResponse::PlaylistUpdated {
+            id: id.clone(),
+            result: update_playlist(id, name.as_deref(), description.as_deref()).await,
+        },
+        ApiRequest::FollowPlaylist { id, follow } => ApiResponse::PlaylistFollowChanged {
+            id: id.clone(),
+            followed: *follow,
+            result: keep_playlist(id, *follow).await,
+        },
+        ApiRequest::MadeForYou { generation, .. } => {
+            ApiResponse::MadeForYou {
+                generation: *generation,
+                personalized: true,
+                result: recommendation_groups().await.map(|groups| made_for_you_in(&groups)),
+                top_mixes: Ok(Vec::new()),
+            }
+        }
+        ApiRequest::NewReleases { generation } => ApiResponse::NewReleases {
+            generation: *generation,
+            result: recommendation_groups().await.map(|groups| new_releases_in(&groups)),
+        },
+        ApiRequest::NewReleaseTracks { albums, generation } => ApiResponse::NewReleaseTracks {
+            generation: *generation,
+            result: {
+                let found = futures_util::future::join_all(
+                    albums.iter().map(|listed| album_tracks(&listed.id)),
+                )
+                .await;
+                Ok(found
+                    .into_iter()
+                    .filter_map(Result::ok)
+                    .flat_map(|page| page.items)
+                    .collect())
+            },
+        },
+        ApiRequest::TopTracks {
+            period,
+            offset,
+            full,
+            generation,
+        } => ApiResponse::TopTracks {
+            period: *period,
+            offset: *offset,
+            full: *full,
+            generation: *generation,
+            // Every song arrives with the first page.
+            result: if *offset == 0 {
+                top_songs().await.map(|songs| page(songs, 0))
+            } else {
+                Ok(page(Vec::new(), *offset))
+            },
+        },
+        ApiRequest::TopArtists { generation } => ApiResponse::TopArtists {
+            generation: *generation,
+            result: top_artists().await,
+        },
+        ApiRequest::Recommendations { generation, .. } => ApiResponse::Recommendations {
+            generation: *generation,
+            result: recommended_songs().await,
         },
         ApiRequest::SetSaved { uris, saved } => ApiResponse::SavedChanged {
             uris: uris.clone(),
@@ -1043,39 +1526,237 @@ fn following_lock() -> std::sync::MutexGuard<'static, Option<Following>> {
     FOLLOWING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// A playlist's songs in order, by catalog ID where they have one, with the
-/// library ID of each for songs the catalog won't return, as uploads may be.
-async fn playlist_songs(
-    playlist: &str,
-) -> ApiResult<(Vec<String>, serde_json::Map<String, Value>)> {
-    let mut ids = Vec::new();
-    let mut library_ids = serde_json::Map::new();
-    let mut offset = 0;
-    loop {
-        let found = or_empty(
-            get(&format!(
-                "/v1/me/library/playlists/{playlist}/tracks?limit=100&offset={offset}"
-            ))
-            .await,
-        )?;
-        let songs = found["data"].as_array().cloned().unwrap_or_default();
-        let more = found["next"].is_string();
-        offset += songs.len() as u32;
-        for song in &songs {
-            let library = text(song, "id");
-            match song["attributes"]["playParams"]["catalogId"].as_str() {
-                Some(catalog) => {
-                    library_ids.insert(catalog.to_owned(), json!(library));
-                    ids.push(catalog.to_owned());
-                }
-                None => ids.push(library),
+type LibraryIds = serde_json::Map<String, Value>;
+
+/// One page of a playlist's songs, added to `ids` in order.
+fn add_songs(found: &Value, songs: &mut PlaylistSongs) {
+    let PlaylistSongs { ids, library_ids, resources } = songs;
+    for song in found["data"].as_array().into_iter().flatten() {
+        remember_cover(song);
+        resources.push(song.clone());
+        let library = text(song, "id");
+        match song["attributes"]["playParams"]["catalogId"].as_str() {
+            Some(catalog) => {
+                library_ids.insert(catalog.to_owned(), json!(library));
+                ids.push(catalog.to_owned());
             }
-        }
-        // Apple's own limit on a playlist is far above what anyone queues.
-        if !more || offset >= 5000 {
-            return Ok((ids, library_ids));
+            None => ids.push(library),
         }
     }
+}
+
+/// A playlist's songs in order, by catalog ID where they have one, with the
+/// library ID of each for songs the catalog won't return, as uploads may be.
+#[derive(Default)]
+struct PlaylistSongs {
+    ids: Vec<String>,
+    library_ids: LibraryIds,
+    /// The songs as Apple sent them, which MusicKit can play from.
+    resources: Vec<Value>,
+}
+
+async fn playlist_songs(playlist: &str) -> ApiResult<PlaylistSongs> {
+    const PAGE: u32 = 100;
+    // Apple's own limit on a playlist is far above what anyone queues.
+    const MOST: u32 = 5000;
+    let path = |offset: u32| {
+        format!("{}/tracks?limit={PAGE}&offset={offset}", playlist_path(playlist))
+    };
+    let first = or_empty(get(&path(0)).await)?;
+    let mut songs = PlaylistSongs::default();
+    add_songs(&first, &mut songs);
+    if !first["next"].is_string() {
+        return Ok(songs);
+    }
+    // The first page says how many there are, so the rest are asked for at once.
+    let total = first["meta"]["total"].as_u64().map_or(MOST, |total| total as u32).min(MOST);
+    let pages = futures_util::future::join_all(
+        (PAGE..total).step_by(PAGE as usize).map(|offset| {
+            let path = path(offset);
+            async move { or_empty(get(&path).await) }
+        }),
+    )
+    .await;
+    for page in pages {
+        add_songs(&page?, &mut songs);
+    }
+    Ok(songs)
+}
+
+/// The library playlists and albums Apple last played, newest first, as the
+/// URIs the library lists them under. Apple names what was played by its
+/// catalog ID; the library relationship gives the entry in the library.
+async fn recent_contexts() -> ApiResult<Vec<String>> {
+    const PAGES: u32 = 3;
+    let pages = futures_util::future::join_all((0..PAGES).map(|page| async move {
+        let path = format!(
+            "/v1/me/recent/played?limit=10&offset={}&include%5Balbums%5D=library&include%5Bplaylists%5D=library",
+            page * 10
+        );
+        or_empty(get(&path).await)
+    }))
+    .await;
+    let mut uris: Vec<String> = Vec::new();
+    for (index, page) in pages.into_iter().enumerate() {
+        let page = match page {
+            Ok(page) => page,
+            Err(error) if index == 0 => return Err(error),
+            Err(_) => break,
+        };
+        uris.extend(recent_from(&page));
+    }
+    let mut seen = std::collections::HashSet::new();
+    uris.retain(|uri| seen.insert(uri.clone()));
+    log::info!("apple: {} recently played playlists and albums", uris.len());
+    Ok(uris)
+}
+
+fn recent_from(page: &Value) -> Vec<String> {
+    let mut uris = Vec::new();
+    for item in page["data"].as_array().into_iter().flatten() {
+        let kind = match item["type"].as_str() {
+            Some("playlists" | "library-playlists") => "playlist",
+            Some("albums" | "library-albums") => "album",
+            _ => continue,
+        };
+        let id = item["relationships"]["library"]["data"][0]["id"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| {
+                // Something played from the library is named by its library ID.
+                let own = text(item, "id");
+                (own.starts_with("p.") || own.starts_with("l.")).then_some(own)
+            });
+        if let Some(id) = id {
+            uris.push(format!("spotify:{kind}:{id}"));
+        }
+    }
+    uris
+}
+
+// MARK: playlist edits
+
+/// The library IDs of a playlist's entries in order, the way Apple's
+/// playlist editor names them. Refused when the playlist is longer than what
+/// was read, since writing the order back would drop the rest.
+async fn playlist_entries(playlist: &str) -> ApiResult<Vec<String>> {
+    let songs = playlist_songs(playlist).await?;
+    let entries: Vec<String> = songs.resources.iter().map(|song| text(song, "id")).collect();
+    if entries.iter().any(String::is_empty) {
+        return Err(ApiError::Decode("a song in the playlist has no library ID".into()));
+    }
+    Ok(entries)
+}
+
+/// Writes a playlist's whole order back, as the Music app's editor does.
+async fn write_entries(playlist: &str, entries: &[String]) -> ApiResult<()> {
+    let data: Vec<Value> = entries
+        .iter()
+        .map(|id| json!({"id": id, "type": "library-songs"}))
+        .collect();
+    privileged_send(
+        "PUT",
+        &format!("/v1/me/library/playlists/{playlist}/tracks"),
+        &json!({ "data": data }).to_string(),
+    )
+    .await
+}
+
+/// The playlist's snapshot after a change, so the page keeps its rows.
+async fn playlist_snapshot(id: &str) -> Option<String> {
+    get(&format!("/v1/me/library/playlists/{id}"))
+        .await
+        .ok()?["data"]
+        .get(0)
+        .map(playlist)
+        .and_then(|found| found.snapshot_id)
+}
+
+/// Moves the entry at `from` to before the entry that was at `before`, as
+/// Spotify counts a move. False when either is out of range.
+fn move_entry<T>(entries: &mut Vec<T>, from: usize, before: usize) -> bool {
+    if from >= entries.len() || before > entries.len() {
+        return false;
+    }
+    let entry = entries.remove(from);
+    let to = if before > from { before - 1 } else { before };
+    entries.insert(to, entry);
+    true
+}
+
+/// Whether a playlist entry is one of `uris`, by catalog or library ID.
+fn entry_matches(song: &Value, uris: &[String]) -> bool {
+    let library = text(song, "id");
+    let catalog = song["attributes"]["playParams"]["catalogId"].as_str();
+    uris.iter().filter_map(|uri| uri.strip_prefix("spotify:track:")).any(|id| {
+        id == library || Some(id) == catalog
+    })
+}
+
+async fn reorder_playlist(playlist: &str, from: u32, before: u32) -> ApiResult<Option<String>> {
+    let mut entries = playlist_entries(playlist).await?;
+    if !move_entry(&mut entries, from as usize, before as usize) {
+        return Err(ApiError::Decode("the playlist changed; try the move again".into()));
+    }
+    write_entries(playlist, &entries).await?;
+    log::info!("apple: moved song {from} before {before} in {playlist}");
+    Ok(playlist_snapshot(playlist).await)
+}
+
+async fn remove_from_playlist(playlist: &str, uris: &[String]) -> ApiResult<Option<String>> {
+    let songs = playlist_songs(playlist).await?;
+    let kept: Vec<String> = songs
+        .resources
+        .iter()
+        .filter(|song| !entry_matches(song, uris))
+        .map(|song| text(song, "id"))
+        .collect();
+    if kept.len() == songs.resources.len() {
+        return Ok(playlist_snapshot(playlist).await);
+    }
+    write_entries(playlist, &kept).await?;
+    log::info!("apple: removed {} songs from {playlist}", songs.resources.len() - kept.len());
+    Ok(playlist_snapshot(playlist).await)
+}
+
+/// Adds songs at the end, as the public API does, then moves them to
+/// `position` when one was asked for.
+async fn add_to_playlist(
+    playlist: &str,
+    uris: &[String],
+    position: Option<u32>,
+) -> ApiResult<Option<String>> {
+    let data: Vec<Value> = uris
+        .iter()
+        .filter_map(|uri| uri.strip_prefix("spotify:track:"))
+        .map(|id| {
+            let kind = if id.starts_with("i.") { "library-songs" } else { "songs" };
+            json!({"id": id, "type": kind})
+        })
+        .collect();
+    if data.is_empty() {
+        return Err(ApiError::Decode("only songs can go in an Apple Music playlist".into()));
+    }
+    let added = data.len();
+    send(
+        "POST",
+        &format!("/v1/me/library/playlists/{playlist}/tracks"),
+        &json!({ "data": data }).to_string(),
+    )
+    .await?;
+    log::info!("apple: added {added} songs to {playlist}");
+    if let Some(position) = position {
+        // Apple may take a moment to list what was just added.
+        let mut entries = playlist_entries(playlist).await?;
+        let before = entries.len().saturating_sub(added);
+        if (position as usize) < before {
+            let tail = entries.split_off(before);
+            let at = position as usize;
+            entries.splice(at..at, tail);
+            write_entries(playlist, &entries).await?;
+        }
+    }
+    Ok(playlist_snapshot(playlist).await)
 }
 
 /// Keeps the queue in step with changes made to its playlist elsewhere, as in
@@ -1083,37 +1764,101 @@ async fn playlist_songs(
 async fn follow_playlist(client: Client) {
     loop {
         tokio::time::sleep(Duration::from_secs(20)).await;
-        let Some(playlist) = following_lock().as_ref().map(|following| following.playlist.clone())
-        else {
-            continue;
-        };
-        let Ok((ids, library_ids)) = playlist_songs(&playlist).await else {
-            continue;
-        };
-        // Skipped unless this is still the playlist and its order really changed.
-        let changed = following_lock().as_ref().is_some_and(|following| {
-            following.playlist == playlist && following.ids != ids
-        });
-        if !changed || ids.is_empty() {
-            continue;
-        }
-        let request = c_string(&json!({"ids": ids, "libraryIDs": library_ids}).to_string());
-        let (status, body) =
-            call(|context, reply| unsafe { am_requeue(request.as_ptr(), context, reply) }).await;
-        let reply = String::from_utf8_lossy(&body);
-        if status == 200 && reply.contains("\"applied\":true") {
-            if let Some(following) = following_lock().as_mut()
-                && following.playlist == playlist
-            {
-                following.ids = ids;
-            }
-            log::info!("apple: the playlist changed, queue updated ({reply})");
-            emit(&client.events, &client.waker, Event::RemoteChanged);
-        }
+        check_following(&client).await;
     }
 }
 
-async fn load(spec: LoadSpec, warm: bool) -> anyhow::Result<()> {
+async fn check_following(client: &Client) {
+    let Some(playlist) = following_lock().as_ref().map(|following| following.playlist.clone())
+    else {
+        return;
+    };
+    let Ok(songs) = playlist_songs(&playlist).await else {
+        return;
+    };
+    remember_startup(&playlist, &songs);
+    let PlaylistSongs { ids, library_ids, .. } = songs;
+    // Skipped unless this is still the playlist and its order really changed.
+    let changed = following_lock().as_ref().is_some_and(|following| {
+        following.playlist == playlist && following.ids != ids
+    });
+    if !changed || ids.is_empty() {
+        return;
+    }
+    let request = c_string(&json!({"ids": ids, "libraryIDs": library_ids}).to_string());
+    let (status, body) =
+        call(|context, reply| unsafe { am_requeue(request.as_ptr(), context, reply) }).await;
+    let reply = String::from_utf8_lossy(&body);
+    if status == 200 && reply.contains("\"applied\":true") {
+        if let Some(following) = following_lock().as_mut()
+            && following.playlist == playlist
+        {
+            following.ids = ids;
+        }
+        log::info!("apple: the playlist changed, queue updated ({reply})");
+        emit(&client.events, &client.waker, Event::RemoteChanged);
+    }
+}
+
+/// The startup playlist as last seen, so the next launch can queue it without
+/// waiting on Apple. It is checked against Apple right after.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StartupQueue {
+    name: String,
+    playlist: String,
+    ids: Vec<String>,
+    library_ids: LibraryIds,
+    songs: Vec<Value>,
+}
+
+/// Where the startup playlist is kept, and its name.
+static STARTUP: std::sync::OnceLock<(std::path::PathBuf, String)> = std::sync::OnceLock::new();
+/// The startup playlist's ID, once found: only it is kept.
+static STARTUP_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn remembered_startup(path: &std::path::Path, name: &str) -> Option<StartupQueue> {
+    let text = std::fs::read(path).ok()?;
+    let queue: StartupQueue = serde_json::from_slice(&text).ok()?;
+    (queue.name == name && !queue.ids.is_empty()).then_some(queue)
+}
+
+/// Kept only for the startup playlist, and only when it changed.
+fn remember_startup(playlist: &str, songs: &PlaylistSongs) {
+    let PlaylistSongs { ids, library_ids, resources } = songs;
+    let Some((path, name)) = STARTUP.get() else {
+        return;
+    };
+    if STARTUP_ID.get().map(String::as_str) != Some(playlist) {
+        return;
+    }
+    if let Some(known) = remembered_startup(path, name)
+        && known.playlist == playlist
+        && &known.ids == ids
+    {
+        return;
+    }
+    let queue = StartupQueue {
+        name: name.clone(),
+        playlist: playlist.to_owned(),
+        ids: ids.clone(),
+        library_ids: library_ids.clone(),
+        songs: resources.clone(),
+    };
+    let written = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(path, serde_json::to_vec(&queue).unwrap_or_default()));
+    if let Err(error) = written {
+        log::warn!("apple: couldn't keep the startup playlist: {error}");
+    }
+}
+
+/// `known` is a playlist's songs already in hand, from the last launch.
+async fn load(
+    spec: LoadSpec,
+    warm: bool,
+    known: Option<(Vec<String>, LibraryIds)>,
+) -> anyhow::Result<()> {
     // A warm-up isn't a choice, and yields to any that is made.
     let turn = if warm { 0 } else { LOAD_TURN.fetch_add(1, Ordering::SeqCst) + 1 };
     let began = Instant::now();
@@ -1150,9 +1895,16 @@ async fn load(spec: LoadSpec, warm: bool) -> anyhow::Result<()> {
             .and_then(|context| context.strip_prefix("spotify:playlist:"))
     {
         // Every song, so the queue is the whole playlist from the chosen one on.
-        (ids, library_ids) = playlist_songs(playlist)
-            .await
-            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        (ids, library_ids) = match known {
+            Some(known) => known,
+            None => {
+                let songs = playlist_songs(playlist)
+                    .await
+                    .map_err(|error| anyhow::anyhow!("{error}"))?;
+                remember_startup(playlist, &songs);
+                (songs.ids, songs.library_ids)
+            }
+        };
         next_following = Some(Following {
             playlist: playlist.to_owned(),
             ids: ids.clone(),
@@ -1215,10 +1967,29 @@ async fn playlist_named(name: &str) -> Option<String> {
 async fn warm_up(client: Client, startup_playlist: Option<String>) {
     use std::sync::atomic::Ordering;
     let began = Instant::now();
-    let wanted = match &startup_playlist {
-        Some(name) => playlist_named(name).await,
-        None => None,
+    // The songs from the last launch queue at once; Apple is asked after.
+    let remembered = match (&startup_playlist, STARTUP.get()) {
+        (Some(name), Some((path, _))) => remembered_startup(path, name),
+        _ => None,
     };
+    let (wanted, known) = match (remembered, &startup_playlist) {
+        (Some(queue), _) => {
+            // MusicKit plays from what Apple sent last time, with no new request.
+            queue.songs.iter().for_each(remember_cover);
+            let songs = c_string(&json!({"data": queue.songs}).to_string());
+            call(|context, reply| unsafe { am_remember(songs.as_ptr(), context, reply) }).await;
+            (
+                Some(format!("spotify:playlist:{}", queue.playlist)),
+                Some((queue.ids, queue.library_ids)),
+            )
+        }
+        (None, Some(name)) => (playlist_named(name).await, None),
+        (None, None) => (None, None),
+    };
+    let from_disk = known.is_some();
+    if let Some(id) = wanted.as_deref().and_then(|uri| uri.strip_prefix("spotify:playlist:")) {
+        let _ = STARTUP_ID.set(id.to_owned());
+    }
     let spec = if let Some(playlist) = wanted {
         LoadSpec {
             context_uri: Some(playlist),
@@ -1243,13 +2014,21 @@ async fn warm_up(client: Client, startup_playlist: Option<String>) {
     if chosen.load(Ordering::SeqCst) {
         return;
     }
-    match load(spec, true).await {
+    match load(spec, true, known).await {
         Ok(()) => {
-            log::info!("apple: warmed up in {} ms", began.elapsed().as_millis());
+            log::info!(
+                "apple: warmed up in {} ms{}",
+                began.elapsed().as_millis(),
+                if from_disk { " from the last launch" } else { "" }
+            );
             // Let the panel fetch the rows that just appeared.
             emit(&client.events, &client.waker, Event::RemoteChanged);
         }
         Err(error) => log::warn!("apple: warm-up failed: {error}"),
+    }
+    // Catch up with changes made since the last launch.
+    if from_disk {
+        check_following(&client).await;
     }
 }
 
@@ -1301,10 +2080,23 @@ impl Client {
         eq: crate::eq::SharedEq,
         initial_volume: u16,
         startup_playlist: Option<String>,
+        playlist_cache_dir: std::path::PathBuf,
     ) -> Self {
+        if let Some(name) = &startup_playlist {
+            // Under the account's own folder, which goes when it signs out.
+            let path = playlist_cache_dir.join(DEVICE_ID).join("startup-queue.json");
+            let _ = STARTUP.set((path, name.clone()));
+        }
         MAC_VOLUME.store(crate::app::volume_to_percent(initial_volume), Ordering::Relaxed);
         let _ = EVENTS.set((events.clone(), waker.clone()));
         STARTED.store(true, Ordering::Release);
+        if privileged_available() {
+            log::info!("apple: privileged token found; Apple lyrics and pinned items are on");
+        } else if !cfg!(feature = "private-api") {
+            log::info!("apple: the public API only; lyrics come from LRCLIB and files");
+        } else {
+            log::info!("apple: no privileged token; lyrics fall back to LRCLIB and pins are off");
+        }
         let client = Self {
             events,
             waker,
@@ -1399,7 +2191,7 @@ impl Client {
                 self.chosen.store(true, std::sync::atomic::Ordering::SeqCst);
                 let client = self.clone();
                 tokio::spawn(async move {
-                    let result = load(spec, false).await;
+                    let result = load(spec, false, None).await;
                     {
                         let mut asked = client
                             .asked_at
@@ -1433,7 +2225,11 @@ impl Client {
                     MAC_VOLUME.store(percent, Ordering::Relaxed);
                 }
             }
-            PlayerCommand::ClearQueue | PlayerCommand::Transfer => {}
+            // SAFETY: am_queue_clear takes no arguments.
+            PlayerCommand::ClearQueue => unsafe { am_queue_clear() },
+            // A click on a queue row jumps there; no row is taken out for it.
+            PlayerCommand::Transfer
+            | PlayerCommand::RemoveNextTrack { .. } => {}
             PlayerCommand::AddToQueue(uri) => {
                 let client = self.clone();
                 tokio::spawn(async move {
@@ -1520,7 +2316,7 @@ impl Client {
             }
             last_sent = Some(summary);
             sent_at = Instant::now();
-            let art = text(&state, "art");
+            let art = loadable_cover(&id, text(&state, "art"));
             let track = (!id.is_empty()).then(|| LocalTrack {
                 uri: format!("spotify:track:{id}"),
                 title: text(&state, "title"),
@@ -1529,8 +2325,8 @@ impl Client {
                     ..Default::default()
                 }],
                 album: text(&state, "album"),
-                art_url: (!art.is_empty()).then(|| art.clone()),
-                art_small_url: (!art.is_empty()).then_some(art),
+                art_url: art.clone(),
+                art_small_url: art,
                 duration_ms: state["durationMs"].as_u64().unwrap_or_default() as u32,
                 is_episode: false,
             });
@@ -1732,4 +2528,117 @@ fn start_route(shared: crate::eq::SharedEq, tap: Arc<crate::vis::AudioTap>) {
             }
         })
         .expect("the route thread starts");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_library_songs_cover_comes_from_apples_listing() {
+        remember_cover(&json!({"id": "i.cover", "attributes": {
+            "artwork": {"url": "https://example.test/a/{w}x{h}bb.jpg"},
+            "playParams": {"catalogId": "990011"}
+        }}));
+        let listed = Some("https://example.test/a/640x640bb.jpg".to_owned());
+        assert_eq!(loadable_cover("i.cover", "musicKit://artwork/x".into()), listed);
+        assert_eq!(loadable_cover("990011", String::new()), listed);
+        assert_eq!(
+            loadable_cover("990011", "https://example.test/own.jpg".into()).as_deref(),
+            Some("https://example.test/own.jpg")
+        );
+        assert_eq!(loadable_cover("i.unknown", String::new()), None);
+    }
+
+    #[test]
+    fn a_move_counts_before_as_spotify_does() {
+        let mut down = vec!['a', 'b', 'c', 'd'];
+        assert!(move_entry(&mut down, 0, 3));
+        assert_eq!(down, ['b', 'c', 'a', 'd']);
+        let mut up = vec!['a', 'b', 'c', 'd'];
+        assert!(move_entry(&mut up, 3, 1));
+        assert_eq!(up, ['a', 'd', 'b', 'c']);
+        let mut end = vec!['a', 'b', 'c'];
+        assert!(move_entry(&mut end, 0, 3));
+        assert_eq!(end, ['b', 'c', 'a']);
+        assert!(!move_entry(&mut end, 3, 0));
+        assert!(!move_entry(&mut end, 0, 4));
+    }
+
+    #[test]
+    fn recently_played_names_the_library_entries() {
+        let page = json!({"data": [
+            {"type": "playlists", "id": "pl.u-x", "relationships": {"library": {"data": [{"id": "p.own"}]}}},
+            {"type": "stations", "id": "ra.1"},
+            {"type": "albums", "id": "123", "relationships": {"library": {"data": [{"id": "l.mine"}]}}},
+            {"type": "albums", "id": "456", "relationships": {"library": {"data": []}}},
+            {"type": "library-playlists", "id": "p.direct"}
+        ]});
+        assert_eq!(
+            recent_from(&page),
+            ["spotify:playlist:p.own", "spotify:album:l.mine", "spotify:playlist:p.direct"]
+        );
+    }
+
+    #[test]
+    fn a_playlist_entry_matches_by_catalog_or_library_id() {
+        let song = json!({"id": "i.lib", "attributes": {"playParams": {"catalogId": "77"}}});
+        let upload = json!({"id": "i.up", "attributes": {"playParams": {}}});
+        assert!(entry_matches(&song, &["spotify:track:77".into()]));
+        assert!(entry_matches(&song, &["spotify:track:i.lib".into()]));
+        assert!(entry_matches(&upload, &["spotify:track:i.up".into()]));
+        assert!(!entry_matches(&upload, &["spotify:track:77".into()]));
+    }
+
+    #[test]
+    fn a_playlist_snapshot_follows_apples_version_hash() {
+        let listed = json!({"id": "p.a", "attributes": {
+            "name": "A", "lastModifiedDate": "2026-01-01T00:00:00Z",
+            "playParams": {"versionHash": "abc"}
+        }});
+        assert_eq!(playlist(&listed).snapshot_id.as_deref(), Some("abc"));
+        let dated = json!({"id": "p.b", "attributes": {"name": "B", "lastModifiedDate": "2026-01-01T00:00:00Z"}});
+        assert_eq!(playlist(&dated).snapshot_id.as_deref(), Some("2026-01-01T00:00:00Z"));
+    }
+
+    #[test]
+    fn pins_keep_apple_order_and_skip_what_cannot_open() {
+        let found = json!({
+            "data": [
+                {"id": "l.album1", "type": "library-albums"},
+                {"id": "i.song1", "type": "library-songs"},
+                {"id": "x.odd", "type": "library-something"},
+                {"id": "p.list1", "type": "library-playlists"},
+                {"id": "r.artist1", "type": "library-artists"},
+                {"id": "l.missing", "type": "library-albums"}
+            ],
+            "resources": {
+                "library-albums": {
+                    "l.album1": {"id": "l.album1", "attributes": {"name": "An Album"}}
+                },
+                "library-songs": {
+                    "i.song1": {"id": "i.song1", "attributes": {"name": "A Song", "artistName": "An Artist"}}
+                },
+                "library-playlists": {
+                    "p.list1": {"id": "p.list1", "attributes": {"name": "A Playlist"}}
+                },
+                "library-artists": {
+                    "r.artist1": {"id": "r.artist1", "attributes": {"name": "An Artist"}}
+                }
+            }
+        });
+        let items = pinned_from(&found);
+        let kinds: Vec<&str> = items
+            .iter()
+            .map(|item| match item {
+                crate::model::PinnedItem::Track(_) => "song",
+                crate::model::PinnedItem::Album(_) => "album",
+                crate::model::PinnedItem::Playlist(_) => "playlist",
+                crate::model::PinnedItem::Artist(_) => "artist",
+            })
+            .collect();
+        assert_eq!(kinds, ["album", "song", "playlist", "artist"]);
+        assert_eq!(items[0].uri(), "spotify:album:l.album1");
+        assert_eq!(items[1].uri(), "spotify:track:i.song1");
+    }
 }

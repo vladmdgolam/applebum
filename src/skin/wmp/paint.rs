@@ -122,6 +122,17 @@ pub enum Paint {
         alpha: u8,
         clip: Clip,
     },
+    /// The lyrics, where the playlist would be, in its colours.
+    Lyrics {
+        area: Box2,
+        /// The list's type size, in pixels.
+        size_px: f32,
+        foreground: Rgb,
+        background: Option<Rgb>,
+        /// The colour the list gives the song playing.
+        highlight: Rgb,
+        clip: Clip,
+    },
     /// The cover art, for a video pane or an album-art picture.
     Art {
         area: Box2,
@@ -195,6 +206,9 @@ impl Painter<'_> {
         self.element(root, 0.0, 0.0, 255.0, &clip);
         for (id, area, alpha, inside) in std::mem::take(&mut self.on_top) {
             match self.view.elements[id].kind {
+                Kind::Playlist if self.deck.lyrics_in_playlist => {
+                    self.lyrics(id, area, &inside);
+                }
                 Kind::Playlist | Kind::ListBox => self.list(id, area, &inside),
                 Kind::Video => self.video(id, area, &inside),
                 _ => self.effects(area, alpha, &inside),
@@ -299,6 +313,10 @@ impl Painter<'_> {
     }
 
     fn container(&mut self, id: ElementId, x: f64, y: f64, area: Box2, alpha: f64, clip: &Clip) {
+        if self.deck.lyrics_in_equalizer && self.holds_equalizer(id) {
+            self.lyrics_in(area, clip);
+            return;
+        }
         let order = self.view.in_order(id);
         let element = &self.view.elements[id];
         let root = id == self.view.root;
@@ -1081,6 +1099,57 @@ impl Painter<'_> {
     }
 
     /// A playlist or list box: its background, then a row of text each.
+    /// Whether this is the sub-view an equalizer's controls live in: the one
+    /// right around its `equalizerSettings`.
+    fn holds_equalizer(&self, id: ElementId) -> bool {
+        let element = &self.view.elements[id];
+        id != self.view.root
+            && element.kind == Kind::SubView
+            && element.width > 0.0
+            && element
+                .children
+                .iter()
+                .any(|child| self.view.elements[*child].kind == Kind::Equalizer)
+    }
+
+    /// The lyrics over a whole sub-view, in the colours of the skin's
+    /// playlist where it has one, so both drawers read alike.
+    fn lyrics_in(&mut self, area: Box2, clip: &Clip) {
+        let playlist = (0..self.view.elements.len())
+            .find(|id| self.view.elements[*id].kind == Kind::Playlist);
+        match playlist {
+            Some(playlist) => self.lyrics(playlist, area, clip),
+            None => self.out.push(Paint::Lyrics {
+                area,
+                size_px: 8.0 * PIXELS_PER_POINT,
+                foreground: [255, 255, 255],
+                background: Some([0, 0, 0]),
+                highlight: [0, 255, 0],
+                clip: clip_to(clip, area),
+            }),
+        }
+    }
+
+    /// The playlist's place, colours and type, for the lyrics to take.
+    fn lyrics(&mut self, id: ElementId, area: Box2, clip: &Clip) {
+        let element = &self.view.elements[id];
+        let size_px = if element.props.contains_key("fontsize") {
+            font_of(element).0
+        } else {
+            8.0 * PIXELS_PER_POINT
+        };
+        self.out.push(Paint::Lyrics {
+            area,
+            size_px,
+            foreground: element.color("foregroundcolor").unwrap_or([0, 0, 0]),
+            background: element
+                .str("backgroundcolor")
+                .map_or(Some([255, 255, 255]), |text| color(&text)),
+            highlight: element.color("itemplayingcolor").unwrap_or([0, 255, 0]),
+            clip: clip_to(clip, area),
+        });
+    }
+
     fn list(&mut self, id: ElementId, area: Box2, clip: &Clip) {
         let rows = list_rows(self.view, self.deck, id);
         let element = &self.view.elements[id];

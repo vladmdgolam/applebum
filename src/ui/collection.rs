@@ -1784,24 +1784,36 @@ pub fn top_songs(app: &mut App, ui: &mut egui::Ui) {
         palette.text,
     );
     ui.add_space(4.0);
-    theme::text(
-        ui,
-        app.home.top_period.subtitle(app.locale),
-        theme::regular(13.5),
-        palette.secondary,
-    );
-    ui.add_space(12.0);
+    if !crate::APPLE_UI {
+        theme::text(
+            ui,
+            app.home.top_period.subtitle(app.locale),
+            theme::regular(13.5),
+            palette.secondary,
+        );
+        ui.add_space(12.0);
+    }
 
-    let labels: Vec<_> = TopPeriod::ALL
-        .iter()
-        .map(|p| (*p, p.label(app.locale)))
-        .collect();
-    let options: Vec<(TopPeriod, &str)> = labels
-        .iter()
-        .map(|(period, label)| (*period, label.as_ref()))
-        .collect();
-    if let Some(period) = widgets::chips(ui, &palette, &options, app.home.top_period) {
-        app.actions.push(Action::SetTopPeriod(period));
+    // Apple Music Replay counts by year only, so there is no period to pick.
+    if crate::APPLE_UI {
+        theme::text(
+            ui,
+            gettext(app.locale, "This year, from Apple Music Replay"),
+            theme::regular(13.5),
+            palette.secondary,
+        );
+    } else {
+        let labels: Vec<_> = TopPeriod::ALL
+            .iter()
+            .map(|p| (*p, p.label(app.locale)))
+            .collect();
+        let options: Vec<(TopPeriod, &str)> = labels
+            .iter()
+            .map(|(period, label)| (*period, label.as_ref()))
+            .collect();
+        if let Some(period) = widgets::chips(ui, &palette, &options, app.home.top_period) {
+            app.actions.push(Action::SetTopPeriod(period));
+        }
     }
     ui.add_space(18.0);
 
@@ -2564,7 +2576,7 @@ pub fn liked(app: &mut App, ui: &mut egui::Ui) {
     let collection_uri = app
         .user
         .as_ref()
-        .map(|user| format!("spotify:user:{}:collection", user.id));
+        .map(|user| crate::link::liked_songs_uri(&user.id));
     let filter_id = egui::Id::new("liked-filter");
     let mut filter = ui
         .data(|data| data.get_temp::<String>(filter_id))

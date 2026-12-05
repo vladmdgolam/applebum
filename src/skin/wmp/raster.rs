@@ -395,6 +395,16 @@ pub fn draw(paints: &[Paint], canvas: &mut Bitmap) {
             Paint::Wave {
                 area, color, clip, ..
             } => wave(canvas, *area, *color, clip),
+            Paint::Lyrics {
+                area,
+                background,
+                clip,
+                ..
+            } => {
+                if let Some(background) = background {
+                    fill(canvas, *area, *background, 255, clip);
+                }
+            }
             Paint::Art {
                 area,
                 background,
