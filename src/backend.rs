@@ -2611,7 +2611,14 @@ impl Worker {
                     // Home can finish after a browser reauthorization without
                     // an explicit sign-out. Bind successful cards to both the
                     // account and the grants that existed at dispatch.
-                    if let ApiResponse::MadeForYou { generation, .. } = response.as_ref() {
+                    #[cfg(feature = "apple-music")]
+                    let apple_answered = self.apple.is_some();
+                    #[cfg(not(feature = "apple-music"))]
+                    let apple_answered = false;
+                    // Apple Music has no Spotify account or grants to bind to.
+                    if let ApiResponse::MadeForYou { generation, .. } = response.as_ref()
+                        && !apple_answered
+                    {
                         if home_account.is_none() || home_account != self.api.account() {
                             continue;
                         }

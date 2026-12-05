@@ -1052,16 +1052,26 @@ fn top_tracks(app: &mut App, ui: &mut egui::Ui) {
     }
     ui.add_space(4.0);
 
-    let labels: Vec<_> = TopPeriod::ALL
-        .iter()
-        .map(|p| (*p, p.label(app.locale)))
-        .collect();
-    let options: Vec<(TopPeriod, &str)> = labels
-        .iter()
-        .map(|(period, label)| (*period, label.as_ref()))
-        .collect();
-    if let Some(period) = widgets::chips(ui, &palette, &options, app.home.top_period) {
-        app.actions.push(Action::SetTopPeriod(period));
+    // Apple Music Replay counts by year only, so there is no period to pick.
+    if cfg!(feature = "apple-music") {
+        theme::text(
+            ui,
+            gettext(app.locale, "This year, from Apple Music Replay"),
+            theme::regular(13.5),
+            palette.secondary,
+        );
+    } else {
+        let labels: Vec<_> = TopPeriod::ALL
+            .iter()
+            .map(|p| (*p, p.label(app.locale)))
+            .collect();
+        let options: Vec<(TopPeriod, &str)> = labels
+            .iter()
+            .map(|(period, label)| (*period, label.as_ref()))
+            .collect();
+        if let Some(period) = widgets::chips(ui, &palette, &options, app.home.top_period) {
+            app.actions.push(Action::SetTopPeriod(period));
+        }
     }
     ui.add_space(8.0);
 

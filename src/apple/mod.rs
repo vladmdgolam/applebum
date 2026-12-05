@@ -796,6 +796,7 @@ fn listed<T>(found: &Value, offset: u32, map: impl Fn(&Value) -> T) -> Page<T> {
 
 fn playlist(resource: &Value) -> Playlist {
     let id = text(resource, "id");
+    let id_is_catalog = id.starts_with("pl.");
     let attributes = &resource["attributes"];
     Playlist {
         uri: format!("spotify:playlist:{id}"),
@@ -810,13 +811,131 @@ fn playlist(resource: &Value) -> Playlist {
             .as_str()
             .or_else(|| attributes["lastModifiedDate"].as_str())
             .map(str::to_owned),
-        owner: Owner {
-            id: Some(DEVICE_ID.to_owned()),
-            display_name: Some("You".to_owned()),
-            ..Default::default()
+        // Apple's mixes and other people's playlists aren't the user's to edit.
+        owner: if id_is_catalog {
+            Owner {
+                id: Some("apple-music".to_owned()),
+                display_name: attributes["curatorName"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| Some("Apple Music".to_owned())),
+                ..Default::default()
+            }
+        } else {
+            Owner {
+                id: Some(DEVICE_ID.to_owned()),
+                display_name: Some("You".to_owned()),
+                ..Default::default()
+            }
         },
         ..Default::default()
     }
+}
+
+/// Where a playlist lives: Apple's own and other people's (`pl.`) in the
+/// catalog, the user's (`p.`) in the library.
+fn playlist_path(id: &str) -> String {
+    if id.starts_with("pl.") {
+        format!("/v1/catalog/{{storefront}}/playlists/{id}")
+    } else {
+        format!("/v1/me/library/playlists/{id}")
+    }
+}
+
+// MARK: Home shelves
+
+/// Apple's personal recommendations, in the groups Apple Music's Home shows.
+async fn recommendation_groups() -> ApiResult<Vec<Value>> {
+    let found = or_empty(get("/v1/me/recommendations?limit=20").await)?;
+    Ok(found["data"].as_array().cloned().unwrap_or_default())
+}
+
+fn group_contents(group: &Value) -> &[Value] {
+    group["relationships"]["contents"]["data"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+
+/// The personal mixes (New Music, Favourites, Chill...), whose IDs Apple
+/// starts with `pl.pm-`.
+fn made_for_you_in(groups: &[Value]) -> Vec<Playlist> {
+    groups
+        .iter()
+        .flat_map(group_contents)
+        .filter(|item| text(item, "id").starts_with("pl.pm-"))
+        .map(playlist)
+        .collect()
+}
+
+/// The album shelf Apple titles New Releases for You, or else the first
+/// shelf of nothing but albums.
+fn new_releases_in(groups: &[Value]) -> Vec<Album> {
+    let albums_only = |group: &&Value| {
+        group["attributes"]["resourceTypes"] == json!(["albums"])
+            && group["attributes"]["kind"] == "music-recommendations"
+    };
+    let titled = groups.iter().filter(albums_only).find(|group| {
+        group["attributes"]["title"]["stringForDisplay"]
+            .as_str()
+            .is_some_and(|title| title.to_lowercase().contains("new"))
+    });
+    titled
+        .or_else(|| groups.iter().find(albums_only))
+        .map(|group| group_contents(group).iter().map(album).collect())
+        .unwrap_or_default()
+}
+
+/// Songs Apple picked for the listener: its New Music mix, else Discovery,
+/// else the first personal mix.
+async fn recommended_songs() -> ApiResult<Vec<Track>> {
+    let mixes = made_for_you_in(&recommendation_groups().await?);
+    let named = |word: &str| {
+        mixes
+            .iter()
+            .find(|mix| mix.name.to_lowercase().contains(word))
+    };
+    let Some(mix) = named("new music").or_else(|| named("discovery")).or(mixes.first()) else {
+        return Ok(Vec::new());
+    };
+    let found = or_empty(get(&format!("{}/tracks?limit=30", playlist_path(&mix.id))).await)?;
+    Ok(songs_in(&found["data"]))
+}
+
+/// This year's Apple Music Replay, which needs the privileged token. Apple
+/// keeps it by year only, so every period gets the year.
+async fn replay(view: &str) -> ApiResult<Vec<Value>> {
+    if !privileged_available() {
+        return Ok(Vec::new());
+    }
+    let found = privileged_get(&format!(
+        "/v1/me/music-summaries?filter%5Byear%5D=latest&views={view}&include%5Bsong-period-summaries%5D=song&include%5Bartist-period-summaries%5D=artist"
+    ))
+    .await?;
+    Ok(found["data"][0]["views"][view]["data"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default())
+}
+
+async fn top_songs() -> ApiResult<Vec<Track>> {
+    Ok(replay("top-songs")
+        .await?
+        .iter()
+        .filter_map(|summary| summary["relationships"]["song"]["data"].get(0))
+        .filter(|song| song["attributes"].is_object())
+        .map(track)
+        .collect())
+}
+
+async fn top_artists() -> ApiResult<Vec<Artist>> {
+    Ok(replay("top-artists")
+        .await?
+        .iter()
+        .filter_map(|summary| summary["relationships"]["artist"]["data"].get(0))
+        .filter(|found| found["attributes"].is_object())
+        .map(artist)
+        .collect())
 }
 
 fn is_missing(error: &ApiError) -> bool {
@@ -834,7 +953,8 @@ fn or_empty(found: ApiResult<Value>) -> ApiResult<Value> {
 async fn playlist_tracks(id: &str, offset: u32) -> ApiResult<Page<Track>> {
     let found = or_empty(
         get(&format!(
-            "/v1/me/library/playlists/{id}/tracks?limit=100&offset={offset}"
+            "{}/tracks?limit=100&offset={offset}",
+            playlist_path(id)
         ))
         .await,
     )?;
@@ -968,7 +1088,7 @@ pub async fn dispatch(request: &ApiRequest) -> Option<ApiResponse> {
         ApiRequest::Playlist { id, generation } => ApiResponse::Playlist {
             id: id.clone(),
             generation: *generation,
-            result: get(&format!("/v1/me/library/playlists/{id}")).await.and_then(|found| {
+            result: get(&playlist_path(id)).await.and_then(|found| {
                 found["data"]
                     .get(0)
                     .map(playlist)
@@ -1089,6 +1209,57 @@ pub async fn dispatch(request: &ApiRequest) -> Option<ApiResponse> {
             result: add_to_playlist(playlist_id, uris, *position).await,
         },
         ApiRequest::RecentContexts => ApiResponse::RecentContexts(recent_contexts().await),
+        ApiRequest::MadeForYou { generation, .. } => {
+            ApiResponse::MadeForYou {
+                generation: *generation,
+                personalized: true,
+                result: recommendation_groups().await.map(|groups| made_for_you_in(&groups)),
+                top_mixes: Ok(Vec::new()),
+            }
+        }
+        ApiRequest::NewReleases { generation } => ApiResponse::NewReleases {
+            generation: *generation,
+            result: recommendation_groups().await.map(|groups| new_releases_in(&groups)),
+        },
+        ApiRequest::NewReleaseTracks { albums, generation } => ApiResponse::NewReleaseTracks {
+            generation: *generation,
+            result: {
+                let found = futures_util::future::join_all(
+                    albums.iter().map(|listed| album_tracks(&listed.id)),
+                )
+                .await;
+                Ok(found
+                    .into_iter()
+                    .filter_map(Result::ok)
+                    .flat_map(|page| page.items)
+                    .collect())
+            },
+        },
+        ApiRequest::TopTracks {
+            period,
+            offset,
+            full,
+            generation,
+        } => ApiResponse::TopTracks {
+            period: *period,
+            offset: *offset,
+            full: *full,
+            generation: *generation,
+            // Every song arrives with the first page.
+            result: if *offset == 0 {
+                top_songs().await.map(|songs| page(songs, 0))
+            } else {
+                Ok(page(Vec::new(), *offset))
+            },
+        },
+        ApiRequest::TopArtists { generation } => ApiResponse::TopArtists {
+            generation: *generation,
+            result: top_artists().await,
+        },
+        ApiRequest::Recommendations { generation, .. } => ApiResponse::Recommendations {
+            generation: *generation,
+            result: recommended_songs().await,
+        },
         ApiRequest::SetSaved { uris, saved } => ApiResponse::SavedChanged {
             uris: uris.clone(),
             saved: *saved,
@@ -1245,7 +1416,7 @@ async fn playlist_songs(playlist: &str) -> ApiResult<PlaylistSongs> {
     // Apple's own limit on a playlist is far above what anyone queues.
     const MOST: u32 = 5000;
     let path = |offset: u32| {
-        format!("/v1/me/library/playlists/{playlist}/tracks?limit={PAGE}&offset={offset}")
+        format!("{}/tracks?limit={PAGE}&offset={offset}", playlist_path(playlist))
     };
     let first = or_empty(get(&path(0)).await)?;
     let mut songs = PlaylistSongs::default();
