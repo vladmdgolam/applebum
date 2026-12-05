@@ -2500,10 +2500,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
 
     let about = gettext(locale, "About");
-    let built_with = gettext(
-        locale,
-        "Built with Rust, egui, and librespot. Not affiliated with Apple Music.",
-    );
+    let built_with = if APPLE {
+        "Built with Rust, egui, and MusicKit. Not affiliated with Apple.".into()
+    } else {
+        gettext(
+            locale,
+            "Built with Rust, egui, and librespot. Not affiliated with Apple Music.",
+        )
+    };
     let check_for_updates = gettext(locale, "Check for updates");
     let checking = gettext(locale, "Checking…");
     let keyboard_shortcuts = gettext(locale, "Keyboard shortcuts");
@@ -2579,9 +2583,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 }
             });
             ui.add_space(14.0);
-            if widgets::credit(ui, &palette, locale) {
-                app.actions
-                    .push(Action::OpenUrl(widgets::AUTHOR_URL.to_owned()));
+            if let Some(url) = widgets::credit(ui, &palette, locale) {
+                app.actions.push(Action::OpenUrl(url.to_owned()));
             }
         });
     }
