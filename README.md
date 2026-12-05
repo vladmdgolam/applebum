@@ -31,7 +31,7 @@ Apple's player plays the music.
 
 ## Install it
 
-Download `applebum-v….dmg` from
+Download `applebum-hackers-v….dmg` (or the regular `applebum-v….dmg`) from
 [Releases](https://github.com/vladmdgolam/applebum/releases) and drag Applebum to
 Applications. It needs macOS 14.4 or later on Apple silicon and an Apple Music
 subscription. It's signed and notarized, and it updates itself.
@@ -66,23 +66,42 @@ macOS asks for Apple Music, audio capture and local network access the first
 time. Audio capture is how volume, the equalizer, visualizers and AirPlay get
 the sound. It stays in memory and is never recorded.
 
-## Two builds: Applebum and Applebum for hackers
+## Applebum for hackers
 
-Every release has two disk images, built from the same code:
+This branch is the hackers build: `cargo build` turns on the `private-api`
+feature, and releases ship it as `applebum-hackers-…dmg` next to the regular
+`applebum-…dmg`. It's the same code as `main` with one switch flipped, so
+`main` merges in cleanly.
 
-- **Applebum** (`applebum-…dmg`) keeps to Apple's public MusicKit API. Lyrics
-  come from LRCLIB and from the files of songs you uploaded.
-- **Applebum for hackers** (`applebum-hackers-…dmg`) also reads Apple Music's
-  private API with a privileged token you capture from the Apple Music web
-  player yourself. That adds Apple's own timed lyrics, the items pinned in
-  your library, your Replay top songs and artists, and moving, removing,
-  renaming and deleting playlist songs and playlists. Apple doesn't hand these
-  tokens out, it can change or close the private API at any time, and using
-  it may go against Apple's terms. It's for your own account, at your own
-  risk. How to set it up is in the README on the
-  [hackers branch](https://github.com/vladmdgolam/applebum/tree/05-dec-hackers).
+It reads Apple Music's private API for Apple's own timed lyrics, the items
+pinned in your library, your Replay top songs and artists, and moving,
+removing, renaming and deleting playlist songs and playlists. That needs a
+**privileged developer token**, not the ordinary MusicKit one. Apple doesn't
+hand these out, it can change or close the private API at any time, and using
+it may go against Apple's terms. It's for your own account, at your own risk.
+Without a token, the app works like the regular build.
 
-Each build updates itself to the next release of the same build.
+Put the token in either place:
+
+```sh
+# Environment, when launching from a terminal
+export APPLEBUM_PRIVILEGED_TOKEN='eyJ...'
+
+# Or the app's config folder, which survives Finder launches
+mkdir -p "$HOME/Library/Application Support/xyz.vladik.applebum"
+printf '%s' 'eyJ...' > "$HOME/Library/Application Support/xyz.vladik.applebum/privileged-token"
+```
+
+Pins also need the signed-in user's `Media-User-Token` from the same browser
+request. The app asks MusicKit for one first; if the captured token is a web
+one, MusicKit's may not pair with it, so keep a copy as a fallback:
+
+```sh
+printf '%s' '0.AgJV...' > "$HOME/Library/Application Support/xyz.vladik.applebum/media-user-token"
+```
+
+`scripts/check-apple-token.sh` verifies both without printing them.
+
 
 ## Lyrics
 

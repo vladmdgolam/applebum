@@ -278,7 +278,8 @@ tokio = { version = "1", features = ["test-util"] }
 winresource = "0.1"
 
 [features]
-default = ["milkdrop", "soloist-native-audio", "apple-music"]
+# The hackers branch: Apple's private API is on (see private-api below).
+default = ["milkdrop", "soloist-native-audio", "apple-music", "private-api"]
 # Apple Music through MusicKit in place of Spotify. macOS only; the app must
 # run from a signed bundle whose App ID has MusicKit enabled.
 apple-music = ["dep:cc", "soloist-native-audio"]
