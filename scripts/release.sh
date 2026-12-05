@@ -84,8 +84,10 @@ build() {
     spctl --assess --type open --context context:primary-signature -v "$out/$name"
 }
 
-build applebum target
-build applebum-hackers target/hackers --features private-api
+# Features named outright, so the hackers branch's defaults change nothing.
+features=milkdrop,soloist-native-audio,apple-music
+build applebum target --no-default-features --features "$features"
+build applebum-hackers target/hackers --no-default-features --features "$features,private-api"
 dmgs=("applebum-$tag-macos-arm64.dmg" "applebum-hackers-$tag-macos-arm64.dmg")
 
 (cd "$out" && shasum -a 256 "${dmgs[@]}" > checksums.txt)
