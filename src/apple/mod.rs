@@ -69,6 +69,7 @@ unsafe extern "C" {
     fn am_remember(json: *const c_char, context: *mut c_void, reply: Reply);
     fn am_enqueue(id: *const c_char, context: *mut c_void, reply: Reply);
     fn am_queue(context: *mut c_void, reply: Reply);
+    fn am_queue_clear();
 }
 
 extern "C" fn on_reply(context: *mut c_void, status: i32, data: *const u8, length: usize) {
@@ -2224,9 +2225,10 @@ impl Client {
                     MAC_VOLUME.store(percent, Ordering::Relaxed);
                 }
             }
-            // MusicKit takes no single song out of what is queued.
-            PlayerCommand::ClearQueue
-            | PlayerCommand::Transfer
+            // SAFETY: am_queue_clear takes no arguments.
+            PlayerCommand::ClearQueue => unsafe { am_queue_clear() },
+            // A click on a queue row jumps there; no row is taken out for it.
+            PlayerCommand::Transfer
             | PlayerCommand::RemoveNextTrack { .. } => {}
             PlayerCommand::AddToQueue(uri) => {
                 let client = self.clone();

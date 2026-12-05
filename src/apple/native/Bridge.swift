@@ -328,21 +328,75 @@ private func privileged(method: String, template: String, body: String, pending:
   ]
 }
 
-/// Adds a song to the end of what's queued.
+/// The songs queued by hand that are still to come, in order. They sit right
+/// after the current song, ahead of the rest of the playlist or album.
+/// `asked` is the ID the app queued the song by, which Apple may answer with another.
+@MainActor private var handQueued: [(asked: String, id: String)] = []
+/// Queue changes run one after another, in the order they were asked for.
+@MainActor private var queueChange: Task<Void, Never>?
+
+/// Where the current song is, and how many songs after it were queued by hand.
+/// Forgets the ones already played or jumped past.
+@MainActor private func handQueuedAhead() -> (current: Int, count: Int)? {
+  let queue = ApplicationMusicPlayer.shared.queue
+  let entries = Array(queue.entries)
+  guard let current = queue.currentEntry,
+    let at = entries.firstIndex(where: { $0.id == current.id })
+  else {
+    handQueued = []
+    return nil
+  }
+  let upcoming = entries[(at + 1)...].map { $0.item?.id.rawValue ?? "" }
+  while !handQueued.isEmpty && !upcoming.starts(with: handQueued.map(\.id)) {
+    handQueued.removeFirst()
+  }
+  return (at, handQueued.count)
+}
+
+@MainActor private func changeQueue(_ change: @escaping @MainActor () async -> Void) {
+  let earlier = queueChange
+  queueChange = Task { @MainActor in
+    await earlier?.value
+    await change()
+  }
+}
+
+/// Queues a song after the current one and the songs queued before it.
 @_cdecl("am_enqueue")
 public func amEnqueue(_ id: UnsafePointer<CChar>, _ context: UnsafeMutableRawPointer?, _ reply: @escaping AMReply) {
   let pending = Pending(context: context, reply: reply)
   let id = String(cString: id)
   Task { @MainActor in
-    do {
-      guard let song = try await resolveSongs([id]).first else {
-        pending.send(-1, "Apple Music didn't return this song")
-        return
+    changeQueue {
+      do {
+        guard let song = try await resolveSongs([id]).first else {
+          pending.send(-1, "Apple Music didn't return this song")
+          return
+        }
+        let player = ApplicationMusicPlayer.shared
+        if let ahead = handQueuedAhead() {
+          player.queue.entries.insert(ApplicationMusicPlayer.Queue.Entry(song), at: ahead.current + 1 + ahead.count)
+          handQueued.append((id, song.id.rawValue))
+        } else {
+          try await player.queue.insert(song, position: .tail)
+        }
+        pending.send(200)
+      } catch {
+        pending.send(-1, String(describing: error))
       }
-      try await ApplicationMusicPlayer.shared.queue.insert(song, position: .tail)
-      pending.send(200)
-    } catch {
-      pending.send(-1, String(describing: error))
+    }
+  }
+}
+
+/// Takes the songs queued by hand back out, leaving the playlist or album.
+@_cdecl("am_queue_clear")
+public func amQueueClear() {
+  Task { @MainActor in
+    changeQueue {
+      guard let ahead = handQueuedAhead(), ahead.count > 0 else { return }
+      let start = ahead.current + 1
+      ApplicationMusicPlayer.shared.queue.entries.removeSubrange(start..<(start + ahead.count))
+      handQueued = []
     }
   }
 }
@@ -357,6 +411,7 @@ public func amQueue(_ context: UnsafeMutableRawPointer?, _ reply: @escaping AMRe
     var before: [[String: Any]] = []
     var next: [[String: Any]] = []
     var passed = queue.currentEntry == nil
+    let byHand = handQueuedAhead().map { _ in handQueued.map(\.asked) } ?? []
     for entry in queue.entries {
       // Not every entry resolves to a song, but each has a title of its own.
       var row: [String: Any]
@@ -366,6 +421,8 @@ public func amQueue(_ context: UnsafeMutableRawPointer?, _ reply: @escaping AMRe
         row = ["id": "entry-\(entry.id)", "title": entry.title, "artist": entry.subtitle ?? "", "album": "", "durationMs": 0, "art": ""]
       }
       if passed {
+        // The app finds its own queued songs by the IDs it queued them with.
+        if next.count < byHand.count { row["id"] = byHand[next.count] }
         next.append(row)
       } else if entry.id == queue.currentEntry?.id {
         result["current"] = row
@@ -494,7 +551,9 @@ public func amRequeue(_ json: UnsafePointer<CChar>, _ context: UnsafeMutableRawP
         return
       }
       let entries = player.queue.entries
-      let start = entries.index(after: position)
+      // Songs queued by hand stay where they are, ahead of the playlist.
+      let kept = handQueuedAhead()?.count ?? 0
+      let start = entries.index(position, offsetBy: 1 + kept)
       player.queue.entries.replaceSubrange(start..<entries.endIndex, with: upcoming.map { ApplicationMusicPlayer.Queue.Entry($0) })
       pending.sendJSON(["applied": true, "upcoming": upcoming.count])
     } catch {

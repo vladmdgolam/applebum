@@ -2,7 +2,34 @@
 //! for every message a catalog has not translated yet. The interface follows
 //! the operating system's language unless Settings names another one.
 
-pub use fastframe_i18n::{gettext, ngettext, pgettext};
+pub use fastframe_i18n::{ngettext, pgettext};
+
+/// Translates `source`, falling back to it. Where Apple Music has its own
+/// word for something Spotify names differently, Apple's is shown instead,
+/// in English whatever the language.
+pub fn gettext<L: fastframe_i18n::Locale>(
+    locale: L,
+    source: &'static str,
+) -> std::borrow::Cow<'static, str> {
+    if crate::APPLE_UI
+        && let Some(apple) = apple_wording(source)
+    {
+        return std::borrow::Cow::Borrowed(apple);
+    }
+    fastframe_i18n::gettext(locale, source)
+}
+
+/// Apple Music's name for what the heart does: it marks a favorite.
+fn apple_wording(source: &str) -> Option<&'static str> {
+    Some(match source {
+        "Liked Songs" => "Favorites",
+        "Save to Liked Songs" => "Favorite",
+        "Remove from Liked Songs" => "Undo Favorite",
+        "Added to Liked Songs" => "Added to Favorites",
+        "Removed from Liked Songs" => "Removed from Favorites",
+        _ => return None,
+    })
+}
 
 include!(concat!(env!("OUT_DIR"), "/catalogs.rs"));
 

@@ -11,17 +11,16 @@ struct Cli {
     #[command(subcommand)]
     control: Option<Control>,
 
-    /// A Spotify link to open: spotify:track:…, or an open.spotify.com
-    /// address. The running Spotifast opens it when there is one, which
-    /// is how the desktop hands links over.
+    /// A link to open in the running Applebum, as it names things:
+    /// spotify:track:<Apple Music ID>, and likewise album, playlist, artist.
     #[arg(value_name = "LINK")]
     link: Option<String>,
 
-    /// Spotify Connect device name for this session.
-    #[arg(long)]
+    /// Spotify Connect device name for this session. Apple Music has none.
+    #[arg(long, hide = true)]
     device_name: Option<String>,
 
-    /// Log more from librespot and the Web API client.
+    /// Log more.
     #[arg(short, long)]
     verbose: bool,
 
@@ -145,9 +144,10 @@ enum Control {
     Repeat { mode: Option<Repeat> },
     /// Save the playing track to your library, or take it back out
     Like,
-    /// Play a Spotify URI: a track, album, playlist, artist, or show
+    /// Play a track, album, playlist or artist by its URI, as Applebum
+    /// names things: spotify:track:<Apple Music ID>
     PlayUri { uri: String },
-    /// Search Spotify and play the best match: `play-search danza rota`, or
+    /// Search Apple Music and play the best match: `play-search danza rota`, or
     /// `play-search --kind artist soda stereo`
     PlaySearch {
         /// What to look for: a song, or an album, artist, or playlist to play from the start
@@ -157,7 +157,7 @@ enum Control {
         #[arg(required = true, num_args = 1..)]
         query: Vec<String>,
     },
-    /// List the Spotify Connect devices
+    /// List the speakers playback can move to
     Devices {
         /// Print the JSON the running instance sent instead.
         #[arg(long)]
