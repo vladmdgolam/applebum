@@ -138,13 +138,18 @@ pub fn onboarding(app: &mut App, ui: &mut egui::Ui) {
                             }
                             ui.add_space(6.0);
                         }
-                        if theme::link(
-                            ui,
-                            gettext(locale, "Use the built-in player"),
-                            theme::regular(13.0),
-                            palette.secondary,
-                        )
-                        .clicked()
+                        // A bad build's card offers the built-in player itself.
+                        let offered =
+                            matches!(app.soloist_status, Status::Failed(Failure::BadBuild))
+                                && app.soloist_retry_at.is_none();
+                        if !offered
+                            && theme::link(
+                                ui,
+                                gettext(locale, "Use the built-in player"),
+                                theme::regular(13.0),
+                                palette.secondary,
+                            )
+                            .clicked()
                         {
                             app.actions.push(Action::UseBuiltInPlayer);
                         }
@@ -692,6 +697,25 @@ fn failed(app: &mut App, ui: &mut egui::Ui, failure: &Failure) {
         &failure.message(locale),
     );
     ui.add_space(24.0);
+    // Only Spotify's next build helps a bad one, so the built-in player
+    // comes first, and trying again looks for that build.
+    if *failure == Failure::BadBuild {
+        if super::login::big_button(ui, app, &gettext(locale, "Use the built-in player")) {
+            app.actions.push(Action::UseBuiltInPlayer);
+        }
+        ui.add_space(12.0);
+        if theme::link(
+            ui,
+            gettext(locale, "Try again"),
+            theme::regular(13.0),
+            palette.secondary,
+        )
+        .clicked()
+        {
+            app.actions.push(Action::RetrySoloist);
+        }
+        return;
+    }
     if super::login::big_button(ui, app, &gettext(locale, "Try again")) {
         app.actions.push(Action::RetrySoloist);
     }
@@ -730,6 +754,15 @@ pub fn banner(app: &mut App, ui: &mut egui::Ui) {
             let text = format!("{} {browsing}", failure.message(locale));
             (reconnecting, text.into(), true, vec![])
         }
+        Status::Failed(Failure::BadBuild) => (
+            gettext(locale, "Soloist isn't running"),
+            Failure::BadBuild.message(locale),
+            false,
+            vec![
+                built_in,
+                (gettext(locale, "Try again"), Action::RetrySoloist),
+            ],
+        ),
         Status::Failed(failure) => (
             gettext(locale, "Soloist isn't running"),
             failure.message(locale),
@@ -785,11 +818,13 @@ const OFFER: usize = 0;
 const STATUS: usize = 1;
 const VERSION: usize = 2;
 const QUALITY: usize = 3;
-const ACCESS: usize = 4;
-const TURN_OFF: usize = 5;
+const NORMALIZE: usize = 4;
+const ACCESS: usize = 5;
+const TURN_OFF: usize = 6;
+const ROWS: usize = 7;
 
 /// What the Settings section's rows say, for drawing and for searching.
-pub(super) fn rows(app: &App) -> [RowText<'static>; 6] {
+pub(super) fn rows(app: &App) -> [RowText<'static>; ROWS] {
     let locale = app.locale;
     let enabled = app.settings.soloist_enabled;
     let supported = crate::soloist::install::supported();
@@ -816,9 +851,14 @@ pub(super) fn rows(app: &App) -> [RowText<'static>; 6] {
         ),
         RowText::new(
             gettext(locale, "Audio quality"),
+            gettext(locale, "Soloist restarts to apply a change."),
+        )
+        .when(enabled),
+        RowText::new(
+            gettext(locale, "Normalize volume"),
             gettext(
                 locale,
-                "Apple Music manages it. Soloist doesn't report the format it plays.",
+                "Keep songs at a similar loudness. Off plays each one as it was mastered.",
             ),
         )
         .when(enabled),
@@ -901,7 +941,7 @@ pub(super) fn settings(
     ui: &mut egui::Ui,
     needle: &str,
     section: &str,
-    rows: &[RowText<'static>; 6],
+    rows: &[RowText<'static>; ROWS],
 ) {
     let palette = app.palette;
     let locale = app.locale;
@@ -920,7 +960,18 @@ pub(super) fn settings(
         });
     }
     filtered_note(ui, &palette, needle, section, &rows[VERSION]);
-    filtered_note(ui, &palette, needle, section, &rows[QUALITY]);
+    filtered_row(ui, &palette, needle, section, &rows[QUALITY], |ui| {
+        quality_picker(app, ui);
+    });
+    filtered_row(ui, &palette, needle, section, &rows[NORMALIZE], |ui| {
+        let name = gettext(locale, "Normalize volume");
+        if super::widgets::switch(ui, &palette, &name, &mut app.settings.soloist_normalize)
+            .changed()
+        {
+            app.soloist_prefs_changed = Some(std::time::Instant::now());
+            app.actions.push(Action::SettingsChanged);
+        }
+    });
     filtered_row(ui, &palette, needle, section, &rows[ACCESS], |ui| {
         super::settings::spotify_access_control(app, ui);
     });
@@ -942,6 +993,45 @@ pub(super) fn settings(
         }
         ui.add_space(10.0);
     }
+}
+
+fn quality_picker(app: &mut App, ui: &mut egui::Ui) {
+    let locale = app.locale;
+    let current = app.settings.soloist_quality;
+    let choices = [
+        (None, gettext(locale, "Spotify's default")),
+        (Some(2), gettext(locale, "Normal")),
+        (Some(3), gettext(locale, "High")),
+        (Some(4), gettext(locale, "Very high")),
+        (Some(5), gettext(locale, "Lossless")),
+    ];
+    let selected = choices
+        .iter()
+        .find(|(level, _)| *level == current)
+        .map_or_else(|| choices[0].1.clone(), |(_, label)| label.clone());
+    let response = egui::ComboBox::from_id_salt("soloist_quality")
+        .selected_text(selected.as_ref())
+        .width(160.0_f32.min(ui.available_width()))
+        .show_ui(ui, |ui| {
+            for (level, label) in &choices {
+                if ui
+                    .selectable_label(current == *level, label.as_ref())
+                    .clicked()
+                    && current != *level
+                {
+                    app.settings.soloist_quality = *level;
+                    app.soloist_prefs_changed = Some(std::time::Instant::now());
+                    app.actions.push(Action::SettingsChanged);
+                }
+            }
+        });
+    let name = gettext(locale, "Audio quality");
+    response.response.widget_info(|| {
+        let mut info =
+            egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, ui.is_enabled(), name.as_ref());
+        info.current_text_value = Some(selected.to_string());
+        info
+    });
 }
 
 /// What the status row offers: the one action that helps, if any.

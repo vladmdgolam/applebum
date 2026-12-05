@@ -1907,7 +1907,10 @@ impl Client {
                     MAC_VOLUME.store(percent, Ordering::Relaxed);
                 }
             }
-            PlayerCommand::ClearQueue | PlayerCommand::Transfer => {}
+            // MusicKit takes no single song out of what is queued.
+            PlayerCommand::ClearQueue
+            | PlayerCommand::Transfer
+            | PlayerCommand::RemoveNextTrack { .. } => {}
             PlayerCommand::AddToQueue(uri) => {
                 let client = self.clone();
                 tokio::spawn(async move {

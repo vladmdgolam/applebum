@@ -875,6 +875,10 @@ pub struct PlaylistPage {
     pub tail_checked: bool,
     /// Whether this generation's disk cache read has finished.
     pub cache_checked: bool,
+    /// The generation whose disk cache read was asked for. Pages are made
+    /// sure of on every frame, so one read per generation keeps a page whose
+    /// songs never arrive from reading the disk, and logging, each frame.
+    pub cache_requested: Option<u64>,
     /// The Spotify offset through which this snapshot is saved on disk.
     pub cache_saved_through: Option<u32>,
     pub cache_saved_total: Option<u32>,
@@ -1269,6 +1273,14 @@ pub enum Action {
         playlist_name: String,
         items: Vec<PlayableItem>,
         position: Option<u32>,
+    },
+    /// Done in the heart's checklist, for all its playlists at once: `item`
+    /// goes into each of `add` (id and name) and out of each of `remove`.
+    /// Playlists that may hold it already ask in turn, one after another.
+    UpdatePlaylists {
+        item: Box<PlayableItem>,
+        add: Vec<(String, String)>,
+        remove: Vec<String>,
     },
     RemoveFromPlaylist {
         playlist_id: String,
