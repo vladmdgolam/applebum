@@ -70,7 +70,7 @@ which of Apple's APIs they use.
 | Skins and MilkDrop | ✓ | ✓ |
 | Home: Made for you, New releases, Recommended, Recently played | ✓ | ✓ |
 | Library sorted by what Apple Music played last | ✓ | ✓ |
-| Love a song or album | ✓ | ✓ |
+| Favorite a song or album | ✓ | ✓ |
 | Create a playlist, add songs to one | ✓ | ✓ |
 | Lyrics from LRCLIB and from uploaded files | ✓ | ✓ |
 | Apple Music's own timed lyrics | | ✓ |
@@ -186,7 +186,7 @@ MusicKit only works from a signed app whose App ID has it enabled.
    else.
 
 `main` builds the regular Applebum. The
-[`05-dec-hackers`](https://github.com/vladmdgolam/applebum/tree/05-dec-hackers)
+[`hackers`](https://github.com/vladmdgolam/applebum/tree/hackers)
 branch is the same code with the `private-api` Cargo feature on by default; on
 `main`, `cargo build --features private-api` does the same. `cargo test --lib`
 runs the unit tests.
