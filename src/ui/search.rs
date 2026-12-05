@@ -21,6 +21,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(4.0);
     let labels: Vec<_> = SearchFilter::ALL
         .iter()
+        // Apple Music's search answers songs, albums and artists.
+        .filter(|f| {
+            !crate::APPLE_UI
+                || !matches!(
+                    f,
+                    SearchFilter::Playlists | SearchFilter::Podcasts | SearchFilter::Episodes
+                )
+        })
         .map(|f| (*f, f.label(app.locale)))
         .collect();
     let options: Vec<(SearchFilter, &str)> = labels

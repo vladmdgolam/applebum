@@ -1784,7 +1784,7 @@ pub fn top_songs(app: &mut App, ui: &mut egui::Ui) {
         palette.text,
     );
     ui.add_space(4.0);
-    if !cfg!(feature = "apple-music") {
+    if !crate::APPLE_UI {
         theme::text(
             ui,
             app.home.top_period.subtitle(app.locale),
@@ -1795,7 +1795,7 @@ pub fn top_songs(app: &mut App, ui: &mut egui::Ui) {
     }
 
     // Apple Music Replay counts by year only, so there is no period to pick.
-    if cfg!(feature = "apple-music") {
+    if crate::APPLE_UI {
         theme::text(
             ui,
             gettext(app.locale, "This year, from Apple Music Replay"),

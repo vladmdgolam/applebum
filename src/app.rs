@@ -2142,12 +2142,15 @@ impl App {
 
     /// The built-in sink or an audible processing route from our Soloist child.
     pub fn audio_processing_available(&self) -> bool {
-        !self.settings.soloist_enabled || (self.soloist_audio && !cfg!(target_os = "windows"))
+        // Apple's player is always tapped; an old Soloist setting doesn't count.
+        crate::APPLE_UI
+            || !self.settings.soloist_enabled
+            || (self.soloist_audio && !cfg!(target_os = "windows"))
     }
 
     /// Windows process capture can observe audio without processing its output.
     pub fn visualizers_available(&self) -> bool {
-        !self.settings.soloist_enabled || self.soloist_audio
+        crate::APPLE_UI || !self.settings.soloist_enabled || self.soloist_audio
     }
 
     pub fn visualizer_sounding(&self, now: Option<&NowPlaying>) -> bool {
@@ -7198,6 +7201,9 @@ impl App {
     /// once per Home refresh. Known audiobooks are skipped: librespot cannot
     /// play them.
     fn request_home_episodes(&mut self) {
+        if crate::APPLE_UI {
+            return;
+        }
         if self.home.podcasts_generation == self.home.generation {
             return;
         }
@@ -9134,7 +9140,8 @@ impl App {
                                 .filter_map(|track| track.id.clone())
                                 .take(5)
                                 .collect();
-                            if seeds.is_empty() {
+                            // Apple picks its own songs, top songs or not.
+                            if seeds.is_empty() && !crate::APPLE_UI {
                                 // Nothing to seed recommendations with: an empty
                                 // shelf is hidden, where one never asked for would
                                 // show its loading rows for good.
@@ -13942,7 +13949,10 @@ impl App {
             Action::RefreshDevices => {
                 self.devices_fetched_at = None;
                 self.refresh_devices();
-                self.backend.send(Command::DiscoverReceivers);
+                // HomePods come through AirPlay; Spotify's receivers don't apply.
+                if !crate::APPLE_UI {
+                    self.backend.send(Command::DiscoverReceivers);
+                }
             }
             Action::ClearQueue => self.clear_queue(),
             Action::SaveQueueAsPlaylist => self.save_queue_as_playlist(),
@@ -14195,7 +14205,9 @@ impl App {
                     self.refresh_devices();
                     // Receivers waiting on the network are invisible to the
                     // Web API, so look for them ourselves.
-                    self.backend.send(Command::DiscoverReceivers);
+                    if !crate::APPLE_UI {
+                        self.backend.send(Command::DiscoverReceivers);
+                    }
                 }
             }
             Action::CheckForUpdates => self.check_for_updates(true),

@@ -1105,7 +1105,9 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
     // The Listening activity button is the first to go in a narrow window,
     // so it never crowds the transport.
     let left = ui.min_rect().left() - ui.spacing().item_spacing.x - (18.0 + theme::ICON_BUTTON_PAD);
-    if left - transport_right >= TRANSPORT_GAP
+    // Listening activity is Spotify's friend feed; Apple has none to read.
+    if !crate::APPLE_UI
+        && left - transport_right >= TRANSPORT_GAP
         && theme::icon_button(
             ui,
             Icon::Users,

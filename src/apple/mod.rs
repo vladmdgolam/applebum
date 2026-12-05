@@ -114,8 +114,23 @@ async fn get(path: &str) -> ApiResult<Value> {
 
 /// Whether the owner configured a privileged developer token, which Apple's
 /// private endpoints (lyrics, library pins) need.
+///
+/// Only builds with the `private-api` feature (the hackers release) use it;
+/// the regular release keeps to Apple's public MusicKit API.
 fn privileged_available() -> bool {
-    unsafe { am_privileged_available() == 1 }
+    cfg!(feature = "private-api") && unsafe { am_privileged_available() == 1 }
+}
+
+/// What a change Apple's public API won't make says in the regular release.
+fn needs_private_api() -> ApiError {
+    ApiError::Status {
+        status: 403,
+        message: if cfg!(feature = "private-api") {
+            "Apple only allows this through its private API, which needs a privileged token. See the README.".into()
+        } else {
+            "Apple's public API doesn't allow this. Applebum's hackers build can do it.".into()
+        },
+    }
 }
 
 /// A GET against Apple's private amp-api, with the privileged developer token
@@ -211,6 +226,73 @@ fn pinned_from(found: &Value) -> Vec<crate::model::PinnedItem> {
     items
 }
 
+/// A change that answers with what it made, such as a new playlist.
+async fn send_for(method: &str, path: &str, body: &str) -> ApiResult<Value> {
+    let (method, path, body) = (c_string(method), c_string(path), c_string(body));
+    let (status, reply) = call(|context, reply| unsafe {
+        am_send(method.as_ptr(), path.as_ptr(), body.as_ptr(), context, reply)
+    })
+    .await;
+    if (200..300).contains(&status) {
+        Ok(serde_json::from_slice(&reply).unwrap_or(Value::Null))
+    } else {
+        Err(ApiError::Status {
+            status: status.max(0) as u16,
+            message: format!(
+                "Apple Music returned {status}: {}",
+                String::from_utf8_lossy(&reply)
+            ),
+        })
+    }
+}
+
+async fn create_playlist(name: &str, description: &str) -> ApiResult<Playlist> {
+    let mut attributes = json!({ "name": name });
+    if !description.is_empty() {
+        attributes["description"] = json!(description);
+    }
+    let found = send_for(
+        "POST",
+        "/v1/me/library/playlists",
+        &json!({ "attributes": attributes }).to_string(),
+    )
+    .await?;
+    log::info!("apple: made the playlist {name}");
+    found["data"]
+        .get(0)
+        .map(playlist)
+        .ok_or_else(|| ApiError::Decode("Apple didn't say which playlist it made".into()))
+}
+
+/// Renames a playlist or changes its description, as the Music app's editor
+/// does, through the private API.
+async fn update_playlist(id: &str, name: Option<&str>, description: Option<&str>) -> ApiResult<()> {
+    let mut attributes = json!({});
+    if let Some(name) = name {
+        attributes["name"] = json!(name);
+    }
+    if let Some(description) = description {
+        attributes["description"] = json!(description);
+    }
+    privileged_send(
+        "PATCH",
+        &format!("/v1/me/library/playlists/{id}"),
+        &json!({ "attributes": attributes }).to_string(),
+    )
+    .await
+}
+
+/// Deletes one of the user's playlists, or adds someone else's to the library.
+async fn keep_playlist(id: &str, follow: bool) -> ApiResult<()> {
+    if follow {
+        send("POST", &format!("/v1/me/library?ids%5Bplaylists%5D={id}"), "").await
+    } else {
+        privileged_send("DELETE", &format!("/v1/me/library/playlists/{id}"), "").await?;
+        log::info!("apple: deleted the playlist {id}");
+        Ok(())
+    }
+}
+
 /// A change to the user's account: POST, PUT or DELETE.
 async fn send(method: &str, path: &str, body: &str) -> ApiResult<()> {
     let (method, path, body) = (c_string(method), c_string(path), c_string(body));
@@ -235,7 +317,7 @@ async fn send(method: &str, path: &str, body: &str) -> ApiResult<()> {
 /// Without a privileged token the public API is asked, and says no.
 async fn privileged_send(method: &str, path: &str, body: &str) -> ApiResult<()> {
     if !privileged_available() {
-        return send(method, path, body).await;
+        return Err(needs_private_api());
     }
     let (method, path, body) = (c_string(method), c_string(path), c_string(body));
     let (status, reply) = call(|context, reply| unsafe {
@@ -1209,6 +1291,23 @@ pub async fn dispatch(request: &ApiRequest) -> Option<ApiResponse> {
             result: add_to_playlist(playlist_id, uris, *position).await,
         },
         ApiRequest::RecentContexts => ApiResponse::RecentContexts(recent_contexts().await),
+        ApiRequest::CreatePlaylist { name, description, .. } => {
+            ApiResponse::PlaylistCreated(create_playlist(name, description).await)
+        }
+        ApiRequest::UpdatePlaylist {
+            id,
+            name,
+            description,
+            ..
+        } => ApiResponse::PlaylistUpdated {
+            id: id.clone(),
+            result: update_playlist(id, name.as_deref(), description.as_deref()).await,
+        },
+        ApiRequest::FollowPlaylist { id, follow } => ApiResponse::PlaylistFollowChanged {
+            id: id.clone(),
+            followed: *follow,
+            result: keep_playlist(id, *follow).await,
+        },
         ApiRequest::MadeForYou { generation, .. } => {
             ApiResponse::MadeForYou {
                 generation: *generation,
@@ -1947,6 +2046,8 @@ impl Client {
         STARTED.store(true, Ordering::Release);
         if privileged_available() {
             log::info!("apple: privileged token found; Apple lyrics and pinned items are on");
+        } else if !cfg!(feature = "private-api") {
+            log::info!("apple: the public API only; lyrics come from LRCLIB and files");
         } else {
             log::info!("apple: no privileged token; lyrics fall back to LRCLIB and pins are off");
         }

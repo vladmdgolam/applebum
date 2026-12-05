@@ -53,7 +53,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
     new_releases(app, ui);
     recently_played(app, ui);
-    podcasts(app, ui);
+    if !crate::APPLE_UI {
+        podcasts(app, ui);
+    }
     top_artists(app, ui);
     top_tracks(app, ui);
     if app.settings.home.recommendations.visible {
@@ -1053,7 +1055,7 @@ fn top_tracks(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(4.0);
 
     // Apple Music Replay counts by year only, so there is no period to pick.
-    if cfg!(feature = "apple-music") {
+    if crate::APPLE_UI {
         theme::text(
             ui,
             gettext(app.locale, "This year, from Apple Music Replay"),

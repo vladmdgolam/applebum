@@ -204,9 +204,29 @@ pub fn station_seed(station: &str) -> Option<String> {
 }
 
 pub fn open_spotify_url(uri: &str) -> Option<String> {
+    // Tests keep Spotify's links, which the rest of their checks paste back.
+    if cfg!(all(feature = "apple-music", not(test))) {
+        return apple_music_url(uri);
+    }
     let kind = uri_kind(uri)?;
     let id = uri_id(uri)?;
     Some(format!("https://open.spotify.com/{kind}/{id}"))
+}
+
+/// The music.apple.com page of a catalog item. Library items (`p.`, `l.`,
+/// `i.`, `r.` IDs) have no public page, so they get none.
+pub fn apple_music_url(uri: &str) -> Option<String> {
+    let kind = match uri_kind(uri)? {
+        "track" => "song",
+        "album" => "album",
+        "artist" => "artist",
+        "playlist" => "playlist",
+        _ => return None,
+    };
+    let id = uri_id(uri)?;
+    let catalog = id.chars().all(|c| c.is_ascii_digit()) || id.starts_with("pl.");
+    // Apple's pages take any storefront and offer the listener's own.
+    catalog.then(|| format!("https://music.apple.com/us/{kind}/{id}"))
 }
 
 /// The menu-bar shape for macOS: the circle with the play triangle punched
@@ -698,5 +718,24 @@ mod tests {
             html_links(spoofed).1,
             [(0..1, "spotify:playlist:pl1".to_string())]
         );
+    }
+}
+
+#[cfg(test)]
+mod apple_music_url_tests {
+    use super::apple_music_url;
+
+    #[test]
+    fn catalog_items_link_to_apple_music_and_library_items_do_not() {
+        assert_eq!(
+            apple_music_url("spotify:track:1440857781").as_deref(),
+            Some("https://music.apple.com/us/song/1440857781")
+        );
+        assert_eq!(
+            apple_music_url("spotify:playlist:pl.pm-abc").as_deref(),
+            Some("https://music.apple.com/us/playlist/pl.pm-abc")
+        );
+        assert_eq!(apple_music_url("spotify:playlist:p.mine"), None);
+        assert_eq!(apple_music_url("spotify:album:l.mine"), None);
     }
 }

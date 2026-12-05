@@ -14,15 +14,16 @@
 #     half is assets/update-public-key.hex. Lose it and installed copies can
 #     no longer update themselves, so keep a backup.
 #
-# What it makes is what the in-app updater looks for: applebum-v<version>-
-# macos-arm64.dmg, and checksums.txt with its Ed25519 signature.
+# Each release carries two builds of the same commit, as the in-app updater
+# looks for them: applebum-v<version>-macos-arm64.dmg, the regular one on
+# Apple's public API, and applebum-hackers-v<version>-macos-arm64.dmg, built
+# with the private-api feature. checksums.txt lists both and is signed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 mode="${1:-draft}"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 tag="v$version"
-name="applebum-$tag-macos-arm64.dmg"
 out="target/release-$tag"
 signing_key="$HOME/.applebum/update-signing-key.pem"
 api_key="$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_API_KEY_ID:?Set ASC_API_KEY_ID}.p8"
@@ -44,39 +45,50 @@ if [ "$mode" != --local ]; then
 fi
 
 export LIBCLANG_PATH="$(dirname "$(xcrun --find clang)")/../lib"
-cargo build --release --locked
 rm -rf "$out" && mkdir -p "$out"
 
 # The App ID releases are signed under, as the updater expects it.
 export BUNDLE_ID="$(sed -n 's/^pub const BUNDLE_ID: &str = "\(.*\)";/\1/p' src/updates.rs)"
 export CODESIGN_IDENTITY="$identity"
-app="$out/Applebum.app"
-packaging/macos/bundle.sh target/release/applebum "$app" "$version" >/dev/null
-[ "$("$app/Contents/MacOS/Applebum" --version)" = "applebum $version" ] \
-    || fail "the app doesn't say it is applebum $version"
 
 notarize() {
     xcrun notarytool submit "$1" --wait \
         --key "$api_key" --key-id "$ASC_API_KEY_ID" --issuer "$ASC_API_ISSUER_ID"
 }
 
-# The app first, so it carries its own ticket once copied out of the image.
-ditto -c -k --keepParent "$app" "$out/Applebum.zip"
-notarize "$out/Applebum.zip"
-xcrun stapler staple "$app"
-rm "$out/Applebum.zip"
+# build <slug> <cargo target dir> [cargo flags...]: a notarized, stapled
+# disk image named as the updater expects.
+build() {
+    local slug="$1" target="$2"
+    shift 2
+    CARGO_TARGET_DIR="$target" cargo build --release --locked "$@"
+    local work="$out/$slug"
+    local app="$work/Applebum.app"
+    local name="$slug-$tag-macos-arm64.dmg"
+    mkdir -p "$work"
+    packaging/macos/bundle.sh "$target/release/applebum" "$app" "$version" >/dev/null
+    [ "$("$app/Contents/MacOS/Applebum" --version)" = "$slug $version" ] \
+        || fail "the $slug app doesn't say it is $slug $version"
+    # The app first, so it carries its own ticket once copied out of the image.
+    ditto -c -k --keepParent "$app" "$work/Applebum.zip"
+    notarize "$work/Applebum.zip"
+    xcrun stapler staple "$app"
+    rm "$work/Applebum.zip"
+    mkdir -p "$work/dmg"
+    ditto "$app" "$work/dmg/Applebum.app"
+    ln -s /Applications "$work/dmg/Applications"
+    hdiutil create -volname Applebum -srcfolder "$work/dmg" -format UDZO -ov "$out/$name" >/dev/null
+    codesign --force --timestamp --sign "$identity" "$out/$name"
+    notarize "$out/$name"
+    xcrun stapler staple "$out/$name"
+    spctl --assess --type open --context context:primary-signature -v "$out/$name"
+}
 
-stage="$out/dmg"
-mkdir -p "$stage"
-ditto "$app" "$stage/Applebum.app"
-ln -s /Applications "$stage/Applications"
-hdiutil create -volname Applebum -srcfolder "$stage" -format UDZO -ov "$out/$name" >/dev/null
-codesign --force --timestamp --sign "$identity" "$out/$name"
-notarize "$out/$name"
-xcrun stapler staple "$out/$name"
-spctl --assess --type open --context context:primary-signature -v "$out/$name"
+build applebum target
+build applebum-hackers target/hackers --features private-api
+dmgs=("applebum-$tag-macos-arm64.dmg" "applebum-hackers-$tag-macos-arm64.dmg")
 
-(cd "$out" && shasum -a 256 "$name" > checksums.txt)
+(cd "$out" && shasum -a 256 "${dmgs[@]}" > checksums.txt)
 openssl pkeyutl -sign -rawin -inkey "$signing_key" -in "$out/checksums.txt" -out "$out/checksums.txt.sig"
 openssl pkey -in "$signing_key" -pubout -out "$out/public.pem"
 openssl pkeyutl -verify -rawin -pubin -inkey "$out/public.pem" \
@@ -84,7 +96,7 @@ openssl pkeyutl -verify -rawin -pubin -inkey "$out/public.pem" \
     || fail "checksums.txt.sig doesn't verify"
 rm "$out/public.pem"
 
-files=("$out/$name" "$out/checksums.txt" "$out/checksums.txt.sig")
+files=("$out/${dmgs[0]}" "$out/${dmgs[1]}" "$out/checksums.txt" "$out/checksums.txt.sig")
 if [ "$mode" = --local ]; then
     printf '%s\n' "${files[@]}"
     exit 0

@@ -29,6 +29,13 @@ Apple's player plays the music.
 - **MilkDrop** through [projectM](https://github.com/projectM-visualizer/projectm),
   driven by the music playing.
 
+## Install it
+
+Download `applebum-v….dmg` from
+[Releases](https://github.com/vladmdgolam/applebum/releases) and drag Applebum to
+Applications. It needs macOS 14.4 or later on Apple silicon and an Apple Music
+subscription. It's signed and notarized, and it updates itself.
+
 ## Build it
 
 You need macOS 15 or later on Apple Silicon, Xcode, [Rust](https://rustup.rs),
@@ -59,41 +66,32 @@ macOS asks for Apple Music, audio capture and local network access the first
 time. Audio capture is how volume, the equalizer, visualizers and AirPlay get
 the sound. It stays in memory and is never recorded.
 
-## Lyrics and pins from Apple Music
+## Two builds: Applebum and Applebum for hackers
 
-Applebum can read Apple Music's own timed lyrics and the items pinned in your
-library. Both live behind Apple's private API and need a **privileged developer
-token** — not the ordinary MusicKit one. Apple doesn't hand these out; this is
-for your own account and your own build, and the endpoints can change or
-disappear at any time. Without a token the app simply falls back to LRCLIB and
-hides the Pinned shelf.
+Every release has two disk images, built from the same code:
 
-Put the token in either place:
+- **Applebum** (`applebum-…dmg`) keeps to Apple's public MusicKit API. Lyrics
+  come from LRCLIB and from the files of songs you uploaded.
+- **Applebum for hackers** (`applebum-hackers-…dmg`) also reads Apple Music's
+  private API with a privileged token you capture from the Apple Music web
+  player yourself. That adds Apple's own timed lyrics, the items pinned in
+  your library, your Replay top songs and artists, and moving, removing,
+  renaming and deleting playlist songs and playlists. Apple doesn't hand these
+  tokens out, it can change or close the private API at any time, and using
+  it may go against Apple's terms. It's for your own account, at your own
+  risk. How to set it up is in the README on the
+  [hackers branch](https://github.com/vladmdgolam/applebum/tree/05-dec-hackers).
 
-```sh
-# Environment, when launching from a terminal
-export APPLEBUM_PRIVILEGED_TOKEN='eyJ...'
+Each build updates itself to the next release of the same build.
 
-# Or the app's config folder, which survives Finder launches
-mkdir -p "$HOME/Library/Application Support/xyz.vladik.applebum"
-printf '%s' 'eyJ...' > "$HOME/Library/Application Support/xyz.vladik.applebum/privileged-token"
-```
-
-Pins also need the signed-in user's `Media-User-Token` from the same browser
-request. The app asks MusicKit for one first; if the captured token is a web
-one, MusicKit's may not pair with it, so keep a copy as a fallback:
-
-```sh
-printf '%s' '0.AgJV...' > "$HOME/Library/Application Support/xyz.vladik.applebum/media-user-token"
-```
-
-`scripts/check-apple-token.sh` verifies both without printing them.
+## Lyrics
 
 Songs you uploaded to your library keep their own lyrics in the files Music.app
 stores under `~/Music/Music/Media.localized` (ID3 `USLT`, a `.lrc` beside the
 file, or a FLAC `LYRICS` comment). Applebum reads those first and they don't
-need the private token. Untimed words in a file give way to Apple's timed
-lyrics when Apple has them, since a file is matched by title and artist.
+need anything else. In the hackers build, untimed words in a file give way
+to Apple's timed lyrics when Apple has them, since a file is matched by title
+and artist.
 
 ## Skins
 
@@ -123,14 +121,17 @@ no published license, so it's fetched on your own machine for your own use.
 
 ## Known limits
 
-- Home's personal shelves are empty. Queue and library are the way around for now.
+- Top songs and artists come from Apple Music Replay, so they need the hackers
+  build and count this year only.
+- Playlist covers can't be changed, and in the regular build songs can only be
+  added to playlists, not moved or removed: Apple's public API doesn't allow it.
 - The first song after launch takes about 2-3 s, which Apple's player decides.
 - Only HomePods are offered for AirPlay. Apple TVs need a PIN, which isn't built.
 - AirPlay buffers, so visuals can run ahead of a HomePod's sound and pause can lag.
 - Apple offers no way to remove a song from your library, so taking back a heart
   clears the rating and leaves the song there.
 - Lossless playback is unconfirmed: MusicKit doesn't report what it's playing.
-- Spotify code from upstream is still in the tree, unused. Only macOS is supported.
+- Spotify code from upstream is still in the tree, hidden. Only macOS is supported.
 - Skins run their own scripts inside the app's interpreter, as they always did.
   Install ones you trust.
 
@@ -138,7 +139,15 @@ no published license, so it's fetched on your own machine for your own use.
 
 MIT, see [LICENSE](LICENSE). Built on Spotifast (MIT) by Carmine Paolino.
 AirPlay comes from [airplay2-sender-cpp](https://github.com/akustikrausch/airplay2-sender-cpp)
-(Apache-2.0), vendored in `third_party/` with its notices.
+(Apache-2.0), vendored in `third_party/` with its notices. MilkDrop is
+[projectM](https://github.com/projectM-visualizer/projectm) (LGPL-2.1), built
+into the app; since Applebum's whole source is here, you can rebuild it with
+a changed projectM. The app carries every bundled part's licence in
+`Applebum.app/Contents/Resources/Licenses`, written by
+`scripts/third-party-notices.py`.
+
+Releases are made with `scripts/release.sh`, which signs, notarizes and
+publishes both builds.
 
 Applebum is an independent project, not affiliated with or endorsed by Apple,
 Spotify, Microsoft or Winamp. Apple Music and HomePod are trademarks of Apple Inc.

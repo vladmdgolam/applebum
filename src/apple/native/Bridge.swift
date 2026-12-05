@@ -602,7 +602,15 @@ public func amState(_ context: UnsafeMutableRawPointer?, _ reply: @escaping AMRe
         state["artist"] = song.artistName
         state["album"] = song.albumTitle ?? ""
         state["durationMs"] = Int((song.duration ?? 0) * 1000)
-        state["art"] = song.artwork?.url(width: 640, height: 640)?.absoluteString ?? ""
+        // Before the first play a queued song may arrive without its
+        // artwork; the copy remembered from Apple's listing has it.
+        let artwork = song.artwork ?? knownSongs[song.id.rawValue]?.artwork
+        state["art"] = artwork?.url(width: 640, height: 640)?.absoluteString ?? ""
+      }
+      if (state["art"] as? String ?? "").isEmpty,
+        let url = entry.artwork?.url(width: 640, height: 640)?.absoluteString
+      {
+        state["art"] = url
       }
     }
     pending.sendJSON(state)

@@ -54,9 +54,18 @@ pub const CONFIG: UpdateConfig = UpdateConfig {
     ..UpdateConfig::new(
         "vladmdgolam/applebum",
         "Applebum",
-        "applebum",
+        SLUG,
         env!("CARGO_PKG_VERSION"),
     )
+};
+
+/// The name releases and `--version` know this build by. Each release
+/// carries both builds, so the hackers one follows its own disk image and
+/// never updates itself into the regular one.
+pub const SLUG: &str = if cfg!(feature = "private-api") {
+    "applebum-hackers"
+} else {
+    "applebum"
 };
 
 /// The bundle identifier releases are signed under.
@@ -441,7 +450,7 @@ mod tests {
 
     /// An AppImage may replace itself only because the release workflow
     /// builds the AppImages into the signed checksums.txt;
-    /// packaging/test-release-names.py checks that side.
+    /// scripts/release.sh names the files the same way.
     #[test]
     fn releases_are_apple_silicon_disk_images() {
         const { assert!(!CONFIG.appimage) };

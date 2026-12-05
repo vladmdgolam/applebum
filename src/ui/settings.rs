@@ -1,5 +1,8 @@
 //! The Settings page.
 
+/// Applebum plays Apple Music; Spotify's settings stay out of sight.
+const APPLE: bool = crate::APPLE_UI;
+
 use egui::{Align, CornerRadius, Frame, Layout, Margin, Stroke, Vec2, vec2};
 
 use crate::api::models::pick_image;
@@ -505,7 +508,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         &soloist,
         &gettext(locale, "Playback lossless setup key download updates"),
     );
-    if soloist_keywords || section_matches(&needle, &soloist, &soloist_rows) {
+    // Soloist is Spotify's player; Apple Music plays through MusicKit.
+    if !APPLE && (soloist_keywords || section_matches(&needle, &soloist, &soloist_rows)) {
         any_visible = true;
         // A word only the section knows shows it whole.
         let rows_needle = if soloist_keywords {
@@ -580,7 +584,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         .when(!in_use && wanted.is_some()),
         RowText::new(sign_out.clone(), account.clone()),
     ];
-    if section_matches(&needle, &account, &account_rows) {
+    // MusicKit signs in with the Mac's Apple Account: there is no Client ID
+    // to register and nothing to sign out of here.
+    if !APPLE && section_matches(&needle, &account, &account_rows) {
         any_visible = true;
         section(ui, &palette, &account, |ui| {
             if row_matches(&needle, &format!("{sign_out} {account}"), "") {
@@ -739,7 +745,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             Some(gettext(locale, "Enable playback here")),
         ),
     };
-    let built_in = !app.settings.soloist_enabled;
+    // The librespot engine's settings mean nothing to Apple's player.
+    let built_in = !app.settings.soloist_enabled && !APPLE;
     let audio_processing = app.audio_processing_available();
     let visualizers = app.visualizers_available();
     let playback = if built_in {
@@ -2382,7 +2389,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 locale,
                 "Sign-ins are saved in the system credential store when available.",
             ),
-        ),
+        )
+        .when(!APPLE),
     ];
     if section_matches(&needle, &storage, &storage_rows) {
         any_visible = true;

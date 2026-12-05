@@ -69,7 +69,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                         palette.text,
                     );
                     ui.add_space(8.0);
-                    let body = if owned {
+                    let body = if owned && crate::APPLE_UI {
+                        // Translators: {name} is a playlist name.
+                        gettext(locale, "Delete “{name}” from your Apple Music library? This can't be undone.")
+                    } else if owned {
                         // Translators: {name} is a playlist name.
                         gettext(locale, "Delete “{name}”? You can recover it from Apple Music for 90 days.")
                     } else {
@@ -494,7 +497,8 @@ fn edit_playlist(app: &mut App, ui: &mut egui::Ui) {
                             theme::regular(13.0),
                             palette.secondary,
                         );
-                    } else {
+                    } else if !crate::APPLE_UI {
+                        // Apple Music takes no uploaded playlist covers.
                         if theme::pill_button(ui, &palette, &gettext(locale, "Change cover"), false)
                             .clicked()
                         {

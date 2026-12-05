@@ -2497,6 +2497,13 @@ impl Worker {
                     }
                     break;
                 }
+                // Asking MusicKit again, after access was refused once.
+                #[cfg(all(feature = "apple-music", not(test)))]
+                Command::SignIn { .. } => {
+                    self.spotify_restore_started = false;
+                    self.restore_spotify_grants();
+                }
+                #[cfg(not(all(feature = "apple-music", not(test))))]
                 Command::SignIn {
                     request,
                     config,

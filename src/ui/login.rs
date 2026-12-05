@@ -44,7 +44,67 @@ fn show_steps(app: &App, ctx: &egui::Context) -> bool {
 
 const STEPS_OPEN: &str = "login-steps-open";
 
+/// Where macOS lets apps use Apple Music.
+const MEDIA_PRIVACY_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Media";
+
+/// Applebum signs in with the Mac's own Apple Account through MusicKit, so
+/// this screen only waits for that, or says what to allow when it was refused.
+fn apple_access(app: &mut App, ui: &mut egui::Ui, connecting: bool) {
+    let palette = app.palette;
+    let locale = app.locale;
+    egui::CentralPanel::default()
+        .frame(Frame::new().fill(palette.window))
+        .show(ui, |ui| {
+            let rect = ui.max_rect();
+            fastframe_titlebar::drag(ui, rect);
+            let refused = match &app.auth {
+                AuthStatus::Failed(message) if !connecting => Some(message.clone()),
+                _ => None,
+            };
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(40.0, 0.0))), |ui| {
+                ui.with_layout(Layout::top_down(Align::Center), |ui| {
+                    ui.add_space((rect.height() / 2.0 - 110.0).max(24.0));
+                    theme::text(ui, "Applebum", theme::bold(26.0), palette.text);
+                    ui.add_space(12.0);
+                    let Some(message) = refused else {
+                        theme::text(
+                            ui,
+                            gettext(locale, "Connecting to Apple Music…"),
+                            theme::regular(14.0),
+                            palette.secondary,
+                        );
+                        return;
+                    };
+                    theme::text(
+                        ui,
+                        gettext(
+                            locale,
+                            "Applebum needs your permission to use Apple Music. Turn it on under Privacy & Security, Media & Apple Music, then try again.",
+                        ),
+                        theme::regular(14.0),
+                        palette.secondary,
+                    );
+                    ui.add_space(6.0);
+                    theme::text(ui, message, theme::regular(12.0), palette.dim);
+                    ui.add_space(18.0);
+                    if big_button(ui, app, &gettext(locale, "Open System Settings")) {
+                        app.actions.push(Action::OpenUrl(MEDIA_PRIVACY_URL.into()));
+                    }
+                    ui.add_space(8.0);
+                    if big_button(ui, app, &gettext(locale, "Try again")) {
+                        app.actions.push(Action::SignIn);
+                    }
+                });
+            });
+        });
+}
+
 pub fn show(app: &mut App, ui: &mut egui::Ui, connecting: bool) {
+    if crate::APPLE_UI {
+        apple_access(app, ui, connecting);
+        return;
+    }
     let soloist = app.is_connected() && app.soloist_waiting();
     let palette = app.palette;
     let ctx = ui.ctx().clone();

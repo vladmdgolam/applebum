@@ -521,13 +521,19 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             app.actions
                                 .push(Action::ShowDialog(crate::model::Dialog::Shortcuts));
                         }
-                        super::widgets::menu_separator(ui, &palette);
-                        if super::widgets::menu_item(
-                            ui,
-                            &palette,
-                            Some(Icon::LogOut),
-                            &gettext(locale, "Sign out"),
-                        ) {
+                        // MusicKit uses the Mac's Apple Account; there is
+                        // nothing here to sign out of.
+                        if !crate::APPLE_UI {
+                            super::widgets::menu_separator(ui, &palette);
+                        }
+                        if !crate::APPLE_UI
+                            && super::widgets::menu_item(
+                                ui,
+                                &palette,
+                                Some(Icon::LogOut),
+                                &gettext(locale, "Sign out"),
+                            )
+                        {
                             app.actions.push(Action::SignOut);
                         }
                     });

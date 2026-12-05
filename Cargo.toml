@@ -286,6 +286,11 @@ apple-music = ["dep:cc", "soloist-native-audio"]
 soloist-native-audio = ["dep:cc"]
 # Keep the existing maintainer preview command working.
 soloist-preview = ["soloist-native-audio"]
+# Apple Music's private API, with a privileged token the owner supplies:
+# Apple's timed lyrics, library pins, Replay, and playlist moves, removals,
+# renames and deletions. Off in the regular release; the hackers branch
+# turns it on.
+private-api = ["apple-music"]
 # Sample data and screenshot flags; never part of a release build.
 demo = []
 # MilkDrop, through libprojectM: a C++ library that CMake builds into the

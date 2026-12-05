@@ -1342,12 +1342,15 @@ fn item_menu_at(
     menu_separator(ui, &palette);
     match item {
         PlayableItem::Track(track) => {
-            if menu_item(
-                ui,
-                &palette,
-                Some(Icon::Radio),
-                &gettext(locale, "Go to song radio"),
-            ) {
+            // Radio is built by Spotify's engine, which Apple Music lacks.
+            if !crate::APPLE_UI
+                && menu_item(
+                    ui,
+                    &palette,
+                    Some(Icon::Radio),
+                    &gettext(locale, "Go to song radio"),
+                )
+            {
                 app.actions.push(Action::OpenSongRadio {
                     uri: uri.clone(),
                     track: Box::new(track.clone()),
@@ -1512,7 +1515,9 @@ pub fn context_menu_items(
         (_, true) => (Icon::CircleX, gettext(locale, "Remove from Your Library")),
         (_, false) => (Icon::CirclePlus, gettext(locale, "Add to Your Library")),
     };
-    if owned_playlist.is_none() && menu_item(ui, &palette, Some(icon), &text) {
+    // Apple Music can't follow artists, and a heart only rates songs and albums.
+    let can_save = !crate::APPLE_UI || !matches!(kind, "artist" | "playlist");
+    if owned_playlist.is_none() && can_save && menu_item(ui, &palette, Some(icon), &text) {
         app.actions.push(Action::ToggleSaved(uri.to_string()));
     }
     if let Some(playlist) = owned_playlist {
@@ -1551,6 +1556,7 @@ pub fn context_menu_items(
         _ => None,
     };
     if let Some(label) = radio
+        && !crate::APPLE_UI
         && util::station_uri(uri).is_some()
         && menu_item(ui, &palette, Some(Icon::Radio), &label)
     {
