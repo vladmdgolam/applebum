@@ -958,6 +958,12 @@ fn playlist(resource: &Value) -> Playlist {
     }
 }
 
+/// Apple answers for a library playlist it no longer has with a shell: an ID
+/// and a 1970 date, but no name and no songs.
+fn is_gone(playlist: &Value) -> bool {
+    playlist["attributes"]["name"].is_null()
+}
+
 /// Where a playlist lives: Apple's own and other people's (`pl.`) in the
 /// catalog, the user's (`p.`) in the library.
 fn playlist_path(id: &str) -> String {
@@ -1217,8 +1223,12 @@ pub async fn dispatch(request: &ApiRequest) -> Option<ApiResponse> {
             result: get(&playlist_path(id)).await.and_then(|found| {
                 found["data"]
                     .get(0)
+                    .filter(|resource| !is_gone(resource))
                     .map(playlist)
-                    .ok_or_else(|| ApiError::Decode("no such playlist".into()))
+                    .ok_or_else(|| ApiError::Status {
+                        status: 404,
+                        message: "Apple Music no longer has this playlist.".into(),
+                    })
             }),
         },
         ApiRequest::PlaylistItems {
@@ -1769,13 +1779,27 @@ async fn follow_playlist(client: Client) {
 }
 
 async fn check_following(client: &Client) {
-    let Some(playlist) = following_lock().as_ref().map(|following| following.playlist.clone())
+    let Some(mut playlist) = following_lock().as_ref().map(|following| following.playlist.clone())
     else {
         return;
     };
-    let Ok(songs) = playlist_songs(&playlist).await else {
+    let Ok(mut songs) = playlist_songs(&playlist).await else {
         return;
     };
+    if songs.ids.is_empty()
+        && let Some(moved) = moved_startup(&playlist).await
+    {
+        if let Some(following) = following_lock().as_mut()
+            && following.playlist == playlist
+        {
+            following.playlist = moved.clone();
+        }
+        playlist = moved;
+        match playlist_songs(&playlist).await {
+            Ok(found) => songs = found,
+            Err(_) => return,
+        }
+    }
     remember_startup(&playlist, &songs);
     let PlaylistSongs { ids, library_ids, .. } = songs;
     // Skipped unless this is still the playlist and its order really changed.
@@ -1814,7 +1838,33 @@ struct StartupQueue {
 /// Where the startup playlist is kept, and its name.
 static STARTUP: std::sync::OnceLock<(std::path::PathBuf, String)> = std::sync::OnceLock::new();
 /// The startup playlist's ID, once found: only it is kept.
-static STARTUP_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static STARTUP_ID: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn startup_id_lock() -> std::sync::MutexGuard<'static, Option<String>> {
+    STARTUP_ID.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The startup playlist under its new ID, when Apple no longer has `playlist`,
+/// the one it was found under before.
+async fn moved_startup(playlist: &str) -> Option<String> {
+    if startup_id_lock().as_deref() != Some(playlist) {
+        return None;
+    }
+    let (_, name) = STARTUP.get()?;
+    let found = get(&playlist_path(playlist)).await;
+    let gone = match &found {
+        Ok(found) => found["data"].get(0).is_none_or(is_gone),
+        Err(error) => is_missing(error),
+    };
+    if !gone {
+        return None;
+    }
+    let uri = playlist_named(name).await?;
+    let id = uri.strip_prefix("spotify:playlist:")?.to_owned();
+    log::info!("apple: the startup playlist moved from {playlist} to {id}");
+    *startup_id_lock() = Some(id.clone());
+    Some(id)
+}
 
 fn remembered_startup(path: &std::path::Path, name: &str) -> Option<StartupQueue> {
     let text = std::fs::read(path).ok()?;
@@ -1828,7 +1878,8 @@ fn remember_startup(playlist: &str, songs: &PlaylistSongs) {
     let Some((path, name)) = STARTUP.get() else {
         return;
     };
-    if STARTUP_ID.get().map(String::as_str) != Some(playlist) {
+    // No songs is also what Apple says of a playlist it no longer has.
+    if ids.is_empty() || startup_id_lock().as_deref() != Some(playlist) {
         return;
     }
     if let Some(known) = remembered_startup(path, name)
@@ -1988,7 +2039,7 @@ async fn warm_up(client: Client, startup_playlist: Option<String>) {
     };
     let from_disk = known.is_some();
     if let Some(id) = wanted.as_deref().and_then(|uri| uri.strip_prefix("spotify:playlist:")) {
-        let _ = STARTUP_ID.set(id.to_owned());
+        *startup_id_lock() = Some(id.to_owned());
     }
     let spec = if let Some(playlist) = wanted {
         LoadSpec {
@@ -2588,6 +2639,15 @@ mod tests {
         assert!(entry_matches(&song, &["spotify:track:i.lib".into()]));
         assert!(entry_matches(&upload, &["spotify:track:i.up".into()]));
         assert!(!entry_matches(&upload, &["spotify:track:77".into()]));
+    }
+
+    #[test]
+    fn a_playlist_without_a_name_is_one_apple_no_longer_has() {
+        assert!(is_gone(&json!({"id": "p.a", "attributes": {
+            "canEdit": false, "lastModifiedDate": "1970-01-01T00:00:00Z",
+            "playParams": {"id": "p.a", "isLibrary": true, "kind": "playlist"}
+        }})));
+        assert!(!is_gone(&json!({"id": "p.b", "attributes": {"name": "2026"}})));
     }
 
     #[test]

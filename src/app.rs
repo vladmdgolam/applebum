@@ -963,6 +963,10 @@ pub struct App {
     apple_refreshed_at: Option<Instant>,
     /// When Apple's pins and recent plays were last asked for.
     apple_order_at: Option<Instant>,
+    /// The name of the playlist the last session left open.
+    restored_playlist_name: Option<String>,
+    /// The restored playlist, once Apple Music says it no longer has it.
+    lost_playlist: Option<String>,
     /// Coming back to the window asked for the tree, and it has not been
     /// read since.
     rootlist_wanted: bool,
@@ -1623,6 +1627,8 @@ impl App {
             window_focused: true,
             apple_refreshed_at: None,
             apple_order_at: None,
+            restored_playlist_name: session.last_playlist_name.clone(),
+            lost_playlist: None,
             rootlist_wanted: false,
             editable_by_grant: std::collections::BTreeSet::new(),
             pending_link: None,
@@ -7051,6 +7057,50 @@ impl App {
         }
     }
 
+    /// The name of the playlist on screen, kept for the next launch.
+    fn open_playlist_name(&self) -> Option<String> {
+        let Page::Playlist(id) = self.page() else {
+            return None;
+        };
+        self.playlist_pages
+            .get(id)
+            .and_then(|page| page.playlist.get())
+            .or_else(|| self.library_entry(id))
+            .map(|playlist| playlist.name.clone())
+            // Closed before it loaded: still the last session's.
+            .or_else(|| self.restored_playlist_name.clone())
+            .filter(|name| !name.is_empty())
+    }
+
+    /// Leaves a restored playlist Apple Music no longer has for the one that
+    /// now has its name, or for Home. Waits for a library list without it:
+    /// the one kept from the last launch may still name it.
+    fn leave_lost_playlist(&mut self) {
+        let Some(id) = self.lost_playlist.clone() else {
+            return;
+        };
+        if *self.page() != Page::Playlist(id.clone()) {
+            self.lost_playlist = None;
+            return;
+        }
+        if !self.library.playlists_whole || self.library_entry(&id).is_some() {
+            return;
+        }
+        let Some(playlists) = self.library.playlists.get() else {
+            return;
+        };
+        let page = self
+            .restored_playlist_name
+            .as_ref()
+            .and_then(|name| playlists.iter().find(|playlist| playlist.name == *name))
+            .map_or(Page::Home, |playlist| Page::Playlist(playlist.id.clone()));
+        self.lost_playlist = None;
+        self.playlist_pages.remove(&id);
+        self.history[self.history_index] = page.clone();
+        self.touch_page(&page);
+        self.ensure_loaded(page);
+    }
+
     /// Apple Music's pins and recently played playlists and albums, which
     /// order the library.
     fn ask_apple_for_order(&mut self) {
@@ -9347,6 +9397,7 @@ impl App {
                     }
                     if next_offset.is_none() {
                         self.store_library_cache();
+                        self.leave_lost_playlist();
                     }
                 }
                 Err(error) => {
@@ -9443,6 +9494,8 @@ impl App {
                     }
                 }
                 let mut refresh_rows = false;
+                // Changed elsewhere, as in Music.app: the rows shown are old.
+                let mut rows_changed = false;
                 if let Some(page) = self.playlist_pages.get_mut(&id) {
                     if page.refresh_after_write || page.optimistic_snapshot.is_some() {
                         match &result {
@@ -9462,6 +9515,10 @@ impl App {
                         .ok()
                         .and_then(|playlist| playlist.snapshot_id.as_deref());
                     if old_snapshot.is_some() && old_snapshot != new_snapshot {
+                        rows_changed = crate::APPLE_UI
+                            && result.is_ok()
+                            && page.items.loaded_once
+                            && !page.items.loading;
                         page.items.clear_windows();
                         page.cache_saved_through = None;
                         page.cache_saved_rows = 0;
@@ -9469,16 +9526,27 @@ impl App {
                         page.cache_append_valid = false;
                         page.cache_restored_through = None;
                     }
+                    // Apple's header carries no count; the rows have their own.
                     if let Ok(playlist) = &result
                         && page.items.loaded_once
+                        && (playlist.items_count.is_some() || playlist.tracks.is_some())
                     {
                         page.items.total = Some(playlist.track_total());
                     }
+                    if cfg!(feature = "apple-music")
+                        && page.playlist.get().is_none()
+                        && result.as_ref().is_err_and(|error| error.status() == Some(404))
+                    {
+                        self.lost_playlist = Some(id.clone());
+                    }
                     page.playlist.refresh(result);
                 }
+                self.leave_lost_playlist();
                 self.try_adopt_playlist_cache(&id);
-                self.checkpoint_playlist_cache(&id);
-                if refresh_rows {
+                if !rows_changed {
+                    self.checkpoint_playlist_cache(&id);
+                }
+                if refresh_rows || rows_changed {
                     self.reload(Page::Playlist(id));
                 }
             }
@@ -15885,6 +15953,7 @@ impl App {
                 soloist_volume: self.backend.soloist_output_volume.remembered(),
                 device_history: self.device_history.clone(),
                 last_page: Some(self.page().encode()),
+                last_playlist_name: self.open_playlist_name(),
                 recent_contexts: self.recent_contexts.clone(),
                 last_context: self.resume_context.clone(),
                 last_track: self.resume_track.clone(),
@@ -31093,6 +31162,62 @@ mod tests {
         app.receive_playlist_cache_stored("alice", "best", generation, "new", true);
         assert_eq!(app.playlist_pages["best"].cache_saved_through, Some(2));
         assert_eq!(app.library.playlists.get().unwrap()[0].track_total(), 2);
+    }
+
+    #[cfg(feature = "apple-music")]
+    #[test]
+    fn a_restored_playlist_apple_no_longer_has_gives_way_to_its_namesake() {
+        for (name, expected) in [
+            (Some("2026"), Page::Playlist("p.new".into())),
+            (Some("Deleted"), Page::Home),
+            (None, Page::Home),
+        ] {
+            let mut app = headless_app();
+            let listed = |id: &str, name: &str| Playlist {
+                id: id.into(),
+                name: name.into(),
+                ..Default::default()
+            };
+            app.history = vec![Page::Playlist("p.old".into())];
+            app.history_index = 0;
+            app.restored_playlist_name = name.map(str::to_owned);
+            app.playlist_pages.entry("p.old".into()).or_default().generation = 7;
+            // The list kept from the last launch still names the old one.
+            app.library.playlists = Loadable::Loaded(vec![listed("p.old", "2026")]);
+            app.library.playlists_whole = true;
+            app.handle_api(ApiResponse::Playlist {
+                id: "p.old".into(),
+                generation: 7,
+                result: Err(crate::api::ApiError::Status {
+                    status: 404,
+                    message: "gone".into(),
+                }),
+            });
+            assert_eq!(app.page(), &Page::Playlist("p.old".into()));
+            app.library.playlists = Loadable::Loaded(vec![listed("p.new", "2026")]);
+            app.leave_lost_playlist();
+            assert_eq!(app.page(), &expected);
+            assert!(!app.playlist_pages.contains_key("p.old"));
+        }
+    }
+
+    #[test]
+    fn a_header_without_a_count_keeps_the_rows_total() {
+        let mut app = headless_app();
+        let page = app.playlist_pages.entry("p.a".into()).or_default();
+        page.generation = 7;
+        page.items.loaded_once = true;
+        page.items.total = Some(91);
+        app.handle_api(ApiResponse::Playlist {
+            id: "p.a".into(),
+            generation: 7,
+            result: Ok(Playlist {
+                id: "p.a".into(),
+                name: "A".into(),
+                ..Default::default()
+            }),
+        });
+        assert_eq!(app.playlist_pages["p.a"].items.total, Some(91));
     }
 
     #[test]

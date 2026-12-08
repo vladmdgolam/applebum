@@ -1901,6 +1901,10 @@ pub struct SessionState {
     /// Recent explicit output choices, scoped to the verified Spotify account.
     pub device_history: crate::device_history::DeviceHistory,
     pub last_page: Option<String>,
+    /// The name of the playlist `last_page` shows. Apple Music can give a
+    /// playlist a new ID, and then only its name finds it again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_playlist_name: Option<String>,
     /// Context URIs most recently played, newest first.
     pub recent_contexts: Vec<String>,
     /// What was playing when the app closed, to resume from a cold start.
