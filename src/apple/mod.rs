@@ -338,15 +338,22 @@ async fn privileged_send(method: &str, path: &str, body: &str) -> ApiResult<()> 
     }
 }
 
-/// A rateable song or album as (Apple's resource type, catalog ID).
+/// A rateable song or album as (Apple's resource type, ID). Catalog IDs are
+/// digits; a library song (`i.`, uploads included) or album (`l.`) is rated
+/// as itself, which Apple Music shows the same way.
 fn rateable(uri: &str) -> Option<(&'static str, &str)> {
-    let (kind, id) = if let Some(id) = uri.strip_prefix("spotify:track:") {
-        ("songs", id)
+    let (catalog, library, id) = if let Some(id) = uri.strip_prefix("spotify:track:") {
+        ("songs", "library-songs", id)
     } else {
-        ("albums", uri.strip_prefix("spotify:album:")?)
+        ("albums", "library-albums", uri.strip_prefix("spotify:album:")?)
     };
-    // Only catalog items have ratings here; library IDs start with a letter.
-    id.chars().all(|c| c.is_ascii_digit()).then_some((kind, id))
+    if !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) {
+        Some((catalog, id))
+    } else if id.starts_with(if catalog == "songs" { "i." } else { "l." }) {
+        Some((library, id))
+    } else {
+        None
+    }
 }
 
 /// The heart is a love rating, which can be taken back, and a loved song joins
@@ -363,7 +370,10 @@ async fn set_loved(uris: &[String], loved: bool) -> ApiResult<()> {
         if loved {
             let rating = json!({"type": "rating", "attributes": {"value": 1}}).to_string();
             send("PUT", &path, &rating).await?;
-            send("POST", &format!("/v1/me/library?ids[{kind}]={id}"), "").await?;
+            // What's in the library is there already.
+            if !kind.starts_with("library-") {
+                send("POST", &format!("/v1/me/library?ids[{kind}]={id}"), "").await?;
+            }
         } else {
             send("DELETE", &path, "").await?;
         }
@@ -373,7 +383,7 @@ async fn set_loved(uris: &[String], loved: bool) -> ApiResult<()> {
 
 async fn are_loved(uris: &[String]) -> ApiResult<Vec<bool>> {
     let mut loved = std::collections::HashSet::new();
-    for kind in ["songs", "albums"] {
+    for kind in ["songs", "albums", "library-songs", "library-albums"] {
         let ids: Vec<&str> = uris
             .iter()
             .filter_map(|uri| rateable(uri))
@@ -2639,6 +2649,15 @@ mod tests {
         assert!(entry_matches(&song, &["spotify:track:i.lib".into()]));
         assert!(entry_matches(&upload, &["spotify:track:i.up".into()]));
         assert!(!entry_matches(&upload, &["spotify:track:77".into()]));
+    }
+
+    #[test]
+    fn library_songs_and_albums_can_be_favorited_too() {
+        assert_eq!(rateable("spotify:track:1440895179"), Some(("songs", "1440895179")));
+        assert_eq!(rateable("spotify:track:i.QOkzAhPQxqN3"), Some(("library-songs", "i.QOkzAhPQxqN3")));
+        assert_eq!(rateable("spotify:album:l.mq54qMc"), Some(("library-albums", "l.mq54qMc")));
+        assert_eq!(rateable("spotify:album:i.wrong"), None);
+        assert_eq!(rateable("spotify:playlist:p.a"), None);
     }
 
     #[test]
